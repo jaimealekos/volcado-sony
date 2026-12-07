@@ -1,10 +1,10 @@
 # Contrato — gui (`volcadosony/gui.py`, `volcadosony/ui/`)
 
 Ventana única pywebview con estética de consola. Referencia de estilo y técnica:
-`F:\code\github\joseante\joseante\webui.py` (hilo de entrega de eventos,
-`evaluate_js`, ventana oculta para pruebas) y `F:\code\github\joseante\assets\ui\app.css`
-(retícula de caracteres, cajas de línea, casillas `.check`). No se copia nada de
-Joseante que no se use aquí.
+otro proyecto del autor (hilo de entrega de eventos,
+`evaluate_js`, ventana oculta para pruebas; retícula de caracteres,
+cajas de línea, casillas `.check`). No se copia nada de
+él que no se use aquí.
 
 ## gui.py
 
@@ -19,7 +19,7 @@ con valor, `hidden=True` (solo pruebas). Devuelve 0.
 
 ### Eventos Python → vista
 
-Un hilo `Emisor` (como `EventPump` de Joseante, simplificado) entrega como mucho
+Un hilo `Emisor` (como `EventPump` de ese proyecto, simplificado) entrega como mucho
 cada `INTERVALO_UI_MS = 100` con `window.evaluate_js("recibir(" + json + ")")` una
 lista de eventos. De varios `progreso` seguidos solo queda el último. Tipos:
 
@@ -83,7 +83,7 @@ Velocidad y ETA: `velocidad = total_hecho / segundos`; `eta =
 ## Vista (`ui/index.html`, `ui/app.css`, `ui/app.js`, `ui/barras.js`, `ui/barras.css`, `ui/fonts/`)
 
 Fuente: copiar `iosevka-latin-400-normal.woff2`, `iosevka-latin-600-normal.woff2` y
-`OFL-iosevka.txt` de `F:\code\github\joseante\assets\ui\fonts\`. `font: 15px/22px
+`OFL-iosevka.txt` de la distribución oficial de Iosevka. `font: 15px/22px
 "Iosevka", "Cascadia Mono", Consolas, monospace`; sin ligaduras. Todo en ch y em
 salvo grosores de línea (1px). `textContent` siempre (nunca `innerHTML` con datos).
 

@@ -9,3 +9,10 @@ __pycache__/
 build/
 dist/
 .pytest_cache/
+BITACORA.md
+DIARIO.md
+TODO.md
+TODO-HECHO.md
+CLAUDE.md
+docs/tareas.md
+docs/decisiones.md

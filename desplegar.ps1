@@ -1,6 +1,6 @@
 # Compila VolcadoSony.exe y lo despliega en la carpeta de trabajo del usuario.
 $ErrorActionPreference = 'Stop'
-$destino = 'C:\jaime\apps\volcado-sony'
+$destino = (Join-Path $env:LOCALAPPDATA 'VolcadoSony')
 Set-Location $PSScriptRoot
 python -m pytest -q
 if ($LASTEXITCODE -ne 0) { throw 'Fallaron las pruebas: no se compila.' }

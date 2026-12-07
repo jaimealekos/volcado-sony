@@ -8,7 +8,7 @@ gráfica de una sola ventana con estética de consola; el modo consola desaparec
 
 - Ventana: pywebview 6.2.1 (WebView2 en Windows, WKWebView en macOS). La vista es
   HTML/CSS/JS sin dependencias, con la fuente Iosevka (OFL) empaquetada, igual que
-  Joseante. Portable a macOS sin tocar la vista: lo específico de cada sistema vive
+  otro proyecto del autor. Portable a macOS sin tocar la vista: lo específico de cada sistema vive
   en dos funciones de `nucleo` (detección de tarjetas y Escritorio).
 - Empaquetado: PyInstaller (`VolcadoSony.spec`, `console=False`), un único .exe.
 
