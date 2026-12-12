@@ -2,9 +2,6 @@
 __pycache__/
 *.pyc
 
-# Configuración local de herramientas
-.claude/
-
 # PyInstaller (el .exe se distribuye en GitHub Releases, no en el repo)
 build/
 dist/
@@ -13,6 +10,8 @@ BITACORA.md
 DIARIO.md
 TODO.md
 TODO-HECHO.md
-CLAUDE.md
 docs/tareas.md
 docs/decisiones.md
+
+# Ruta local de la plantilla de Premiere (ver README)
+plantilla_premiere.txt

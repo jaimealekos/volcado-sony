@@ -12,13 +12,13 @@ from pathlib import Path
 
 import pytest
 
-from volcadosony import gui, nucleo
+from volcadosony import gui, nucleo, proxies
 
 
 @pytest.fixture(autouse=True)
 def sin_ffmpeg(monkeypatch):
     """Las pruebas no ejecutan ffmpeg real: sin THMBNL no hay miniatura."""
-    monkeypatch.setattr(nucleo.shutil, "which", lambda _: None)
+    monkeypatch.setattr(proxies, "ffmpeg_ruta", lambda: None)
 
 
 # ------------------------------- Utilidades ------------------------------- #
@@ -85,6 +85,12 @@ def crear_bruto(origen, nombre, tamano, mtime=None):
     ruta.write_bytes(b"\0" * tamano)
     if mtime is not None:
         os.utime(ruta, (mtime, mtime))
+    return ruta
+
+
+def crear_proxy(origen, nombre, tamano, carpeta="SUB"):
+    ruta = origen / "PRIVATE" / "M4ROOT" / carpeta / nombre
+    ruta.write_bytes(b"\0" * tamano)
     return ruta
 
 
@@ -212,6 +218,88 @@ def test_volcar_solo_la_jornada_marcada_copia_sus_clips(tmp_path):
     assert not (destino / "C0001.MP4").exists()
     assert fin["registro"].startswith("Registro guardado en ")
     assert list(destino.glob("volcado_*.txt"))
+
+
+def test_volcar_solo_los_clips_elegidos_de_una_jornada(tmp_path):
+    tarjeta = tarjeta_falsa(tmp_path)
+    for n in (1, 2, 3):
+        crear_bruto(tarjeta, f"C000{n}.MP4", 10 * n, mtime=ts(2024, 11, 5, 9 + n))
+    crear_bruto(tarjeta, "C0004.MP4", 40, mtime=ts(2024, 11, 6))
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    base = tmp_path / "base"
+    try:
+        api.iniciar()
+        evento = esperar_evento(ventana, "tarjeta")
+        clips = evento["jornadas"][0]["clips"]
+        assert [(c["nombre"], c["hora"], c["necesario"]) for c in clips] == [
+            ("C0001.MP4", "10:00:00", 10),
+            ("C0002.MP4", "11:00:00", 20),
+            ("C0003.MP4", "12:00:00", 30),
+        ]
+        # Jornada 1 solo con su primer y tercer clip; jornada 2 entera.
+        eleccion = {"1": [0, 2]}
+        respuesta = api.preparar("Parcial", str(base), [1, 2], eleccion)
+        assert respuesta["ok"] is True
+        api.volcar("Parcial", str(base), [1, 2], eleccion)
+        fin = esperar_evento(ventana, "fin")
+    finally:
+        api._al_cerrar()
+
+    destino = base / "Parcial"
+    assert fin["ok"] is True
+    assert sorted(p.name for p in destino.glob("*.MP4")) == [
+        "C0001.MP4", "C0003.MP4", "C0004.MP4"]
+
+
+def test_volcar_rechaza_una_eleccion_sin_clips(tmp_path):
+    api, ventana = api_con_dos_brutos(tmp_path)
+    try:
+        api.volcar("Nada", str(tmp_path / "base"), [1], {"1": []})
+        error = esperar_evento(ventana, "error")
+    finally:
+        api._al_cerrar()
+
+    assert error["texto"] == "No hay ningún clip seleccionado para volcar."
+    assert not (tmp_path / "base").exists()
+
+
+def test_miniaturas_jornada_emite_una_por_clip_y_solo_una_vez(tmp_path):
+    tarjeta = tarjeta_falsa(tmp_path)
+    for n in (1, 2, 3):
+        crear_bruto(tarjeta, f"C000{n}.MP4", 10, mtime=ts(2024, 11, 5))
+        crear_miniatura(tarjeta, f"C000{n}T01.JPG", f"img{n}".encode())
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+        assert api.miniaturas_jornada(1) is True
+        assert api.miniaturas_jornada(1) is True  # repetida: no vuelve a sacarlas
+        fin = time.monotonic() + 5
+        while time.monotonic() < fin:
+            de_clips = [e for e in ventana.eventos()
+                        if e.get("type") == "miniatura_clip"]
+            if len(de_clips) >= 3:
+                break
+            time.sleep(0.01)
+        time.sleep(0.3)
+        de_clips = [e for e in ventana.eventos()
+                    if e.get("type") == "miniatura_clip"]
+        assert api.miniaturas_jornada(9) is False
+        error = esperar_evento(ventana, "error")
+    finally:
+        api._al_cerrar()
+
+    prefijo = "data:image/jpeg;base64,"
+    assert [(e["indice"], e["posicion"]) for e in de_clips] == [(1, 0), (1, 1), (1, 2)]
+    assert [base64.b64decode(e["datos"][len(prefijo):]) for e in de_clips] == [
+        b"img1", b"img2", b"img3"]
+    assert "lote 9" in error["texto"]
+
+
+def test_ruta_icono_apunta_al_ico_del_repositorio():
+    icono = gui.ruta_icono()
+    assert icono.name == "VolcadoSony.ico"
+    assert icono.is_file()
 
 
 # ------------------- Criterio 8: pausar, reanudar y detener --------------- #
@@ -380,7 +468,7 @@ def test_preparar_comprueba_el_espacio_de_las_jornadas_marcadas(tmp_path, monkey
         assert sin_espacio["mensaje"].startswith("Espacio insuficiente: se necesitan ")
 
         monkeypatch.setattr(nucleo, "comprobar_espacio", lambda base, necesario: 10**12)
-        assert api.preparar("copia", str(tmp_path), [2]) == {"ok": True}
+        assert api.preparar("copia", str(tmp_path), [2])["ok"] is True
     finally:
         api._al_cerrar()
 
@@ -397,7 +485,7 @@ def test_preparar_avisa_si_no_puede_comprobar_el_espacio(tmp_path, monkeypatch):
             raise OSError("unidad no disponible")
 
         monkeypatch.setattr(nucleo, "comprobar_espacio", falla)
-        assert api.preparar("copia", str(tmp_path), [1]) == {"ok": True}
+        assert api.preparar("copia", str(tmp_path), [1])["ok"] is True
         aviso = esperar_evento(ventana, "aviso")
     finally:
         api._al_cerrar()
@@ -500,7 +588,7 @@ def test_volcar_rechaza_nombre_vacio_y_seleccion_vacia(tmp_path):
         api._al_cerrar()
 
     assert "nombre" in error_nombre["texto"].lower()
-    assert "jornada" in error_seleccion["texto"].lower()
+    assert "seleccionado" in error_seleccion["texto"].lower()
 
 
 def test_progreso_incluye_velocidad_y_eta(tmp_path):
@@ -529,7 +617,7 @@ def test_al_cerrar_cancela_el_volcado_y_emite_cancelado(tmp_path, monkeypatch):
     entrado = threading.Event()
 
     def volcar_bloqueado(seleccion, destino, avisar, al_progresar, al_error,
-                         cancelar, pausa):
+                         cancelar, pausa, medidas=None):
         entrado.set()
         cancelar.wait(5)
         raise nucleo.Cancelado("cancelado en la prueba")
@@ -610,3 +698,386 @@ def test_crecer_sube_lo_justo_para_no_salirse_por_abajo():
     diferida.real = VentanaReal(alto=820, y=500)
     diferida.crecer(256, 1392, 0)
     assert (diferida.real.height, diferida.real.y) == (1076, 316)
+
+
+# ------------------------- Criterio 12: proxies ---------------------------- #
+
+def tarjeta_con_un_proxy(tmp_path):
+    tarjeta = tarjeta_falsa(tmp_path)
+    crear_bruto(tarjeta, "C0001.MP4", 10, mtime=ts(2024, 11, 5))
+    crear_proxy(tarjeta, "C0001S03.MP4", 5)
+    crear_bruto(tarjeta, "C0002.MP4", 20, mtime=ts(2024, 11, 5))
+    return tarjeta
+
+
+def test_preparar_sin_crear_informa_de_los_brutos_sin_proxy(tmp_path, monkeypatch):
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta_con_un_proxy(tmp_path)))
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+
+        monkeypatch.setattr(proxies, "ffmpeg_ruta", lambda: "ffmpeg")
+        respuesta = api.preparar("copia", str(tmp_path), [1], None, False)
+        assert respuesta["ok"] is True
+        assert respuesta["sin_proxy"] == ["C0002.MP4"]
+        assert respuesta["puede_crear"] is True
+
+        monkeypatch.setattr(proxies, "ffmpeg_ruta", lambda: None)
+        sin_ffmpeg = api.preparar("copia", str(tmp_path), [1], None, False)
+        assert sin_ffmpeg["puede_crear"] is False
+    finally:
+        api._al_cerrar()
+
+
+def test_preparar_con_crear_mide_y_suma_la_estimacion(tmp_path, monkeypatch):
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta_con_un_proxy(tmp_path)))
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+
+        medidas = proxies.Medidas(100.0, 2.0, None)
+        vistas = {}
+
+        def medir_falso(seleccion, avisar):
+            vistas["nombres"] = [c.ruta.name for c in seleccion]
+            return {seleccion[1].ruta: medidas}
+
+        capturado = {}
+
+        def espacio_falso(base, necesario):
+            capturado["necesario"] = necesario
+            return 10**12
+
+        monkeypatch.setattr(nucleo, "medir_sin_proxy", medir_falso)
+        monkeypatch.setattr(nucleo, "comprobar_espacio", espacio_falso)
+
+        respuesta = api.preparar("copia", str(tmp_path), [1], None, True)
+
+        assert respuesta == {"ok": True, "a_crear": 1}
+        assert vistas["nombres"] == ["C0001.MP4", "C0002.MP4"]
+        esperado = 10 + 20 + 5 + proxies.tamano_estimado(medidas)
+        assert capturado["necesario"] == esperado
+    finally:
+        api._al_cerrar()
+
+
+# --------------------- Criterio 13: medidas al volcar ---------------------- #
+
+def test_volcar_pasa_las_medidas_solo_si_se_crean_los_proxies(tmp_path, monkeypatch):
+    tarjeta = tarjeta_con_un_proxy(tmp_path)
+    recibido = {}
+
+    def volcar_falso(seleccion, destino, avisar, al_progresar, al_error,
+                     cancelar, pausa, medidas=None):
+        recibido["medidas"] = medidas
+        return [], [], 0.0
+
+    monkeypatch.setattr(nucleo, "volcar", volcar_falso)
+    medidas = {Path("C0002.MP4"): proxies.Medidas(100.0, 1.0, None)}
+
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+        api._medidas = medidas
+        api.volcar("Con", str(tmp_path / "base"), [1], None, True)
+        esperar_evento(ventana, "fin")
+        assert recibido["medidas"] is medidas
+    finally:
+        api._al_cerrar()
+
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+        api._medidas = medidas
+        api.volcar("Sin", str(tmp_path / "base"), [1], None, False)
+        esperar_evento(ventana, "fin")
+        assert recibido["medidas"] is None
+    finally:
+        api._al_cerrar()
+
+
+# ------------------------- Criterio 10: Premiere --------------------------- #
+
+class ProyectoFalso:
+    """Doble de `proyecto_de_volcado`: apunta lo que recibe."""
+
+    def __init__(self, ruta):
+        self.ruta = ruta
+        self.llamadas = []
+
+    def __call__(self, destino, brutos, avisar):
+        self.llamadas.append((destino, list(brutos)))
+        return self.ruta
+
+
+def plantilla_de_prueba(tmp_path):
+    plantilla = tmp_path / "plantilla.prproj"
+    plantilla.write_bytes(b"prproj")
+    return plantilla
+
+
+def test_fin_lleva_premiere_true_si_hay_plantilla_y_brutos(tmp_path, monkeypatch):
+    monkeypatch.setattr(gui.prproj, "PLANTILLA", plantilla_de_prueba(tmp_path))
+    proyecto = ProyectoFalso(tmp_path / "Copia.prproj")
+    monkeypatch.setattr(gui.prproj, "proyecto_de_volcado", proyecto)
+    tarjeta = tarjeta_falsa(tmp_path)
+    crear_bruto(tarjeta, "C0001.MP4", 10, mtime=ts(2024, 11, 5))
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    try:
+        api.iniciar()
+        tarjeta_evento = esperar_evento(ventana, "tarjeta")
+        api.volcar("Copia", str(tmp_path / "base"), [1])
+        fin = esperar_evento(ventana, "fin")
+    finally:
+        api._al_cerrar()
+
+    assert "premiere" not in tarjeta_evento
+    assert fin["premiere"] is True
+    assert fin["premiere_auto"] is None
+    assert proyecto.llamadas == []
+
+
+def test_volcar_con_premiere_auto_crea_el_proyecto_sin_abrirlo(tmp_path, monkeypatch):
+    monkeypatch.setattr(gui.prproj, "PLANTILLA", plantilla_de_prueba(tmp_path))
+    creado = tmp_path / "base" / "Copia" / "Copia.prproj"
+    proyecto = ProyectoFalso(creado)
+    monkeypatch.setattr(gui.prproj, "proyecto_de_volcado", proyecto)
+    abiertos = []
+    monkeypatch.setattr(gui, "abrir_con_sistema", abiertos.append)
+    tarjeta = tarjeta_falsa(tmp_path)
+    crear_bruto(tarjeta, "C0001.MP4", 10, mtime=ts(2024, 11, 5))
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+        api.volcar("Copia", str(tmp_path / "base"), [1], None, False, True)
+        fin = esperar_evento(ventana, "fin")
+        assert abiertos == []
+        segunda = api.premiere_abrir()
+    finally:
+        api._al_cerrar()
+
+    assert fin["ok"] is True
+    assert fin["premiere"] is False
+    assert fin["premiere_auto"] == {
+        "ok": True, "texto": f"Proyecto de Premiere creado: {creado}"}
+    assert [p.name for p in proyecto.llamadas[0][1]] == ["C0001.MP4"]
+    assert len(proyecto.llamadas) == 1
+    assert abiertos == [creado]
+    assert segunda["ok"] is True
+
+
+def test_volcar_con_premiere_auto_si_falla_lo_dice_en_el_resultado(tmp_path, monkeypatch):
+    monkeypatch.setattr(gui.prproj, "PLANTILLA", plantilla_de_prueba(tmp_path))
+
+    def proyecto_roto(*args):
+        raise gui.prproj.ErrorPremiere("plantilla rota")
+
+    monkeypatch.setattr(gui.prproj, "proyecto_de_volcado", proyecto_roto)
+    tarjeta = tarjeta_falsa(tmp_path)
+    crear_bruto(tarjeta, "C0001.MP4", 10, mtime=ts(2024, 11, 5))
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+        api.volcar("Copia", str(tmp_path / "base"), [1], None, False, True)
+        fin = esperar_evento(ventana, "fin")
+    finally:
+        api._al_cerrar()
+
+    assert fin["ok"] is True
+    assert fin["premiere"] is False
+    assert fin["premiere_auto"] == {
+        "ok": False,
+        "texto": "No se pudo crear el proyecto de Premiere: plantilla rota",
+    }
+
+
+def test_volcar_con_premiere_auto_sin_plantilla_avisa_sin_ofrecer_boton(
+        tmp_path, monkeypatch):
+    plantilla = tmp_path / "no-existe.prproj"
+    monkeypatch.setattr(gui.prproj, "PLANTILLA", plantilla)
+    proyecto = ProyectoFalso(tmp_path / "Copia.prproj")
+    monkeypatch.setattr(gui.prproj, "proyecto_de_volcado", proyecto)
+    tarjeta = tarjeta_falsa(tmp_path)
+    crear_bruto(tarjeta, "C0001.MP4", 10, mtime=ts(2024, 11, 5))
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+        api.volcar("Copia", str(tmp_path / "base"), [1], None, False, True)
+        fin = esperar_evento(ventana, "fin")
+    finally:
+        api._al_cerrar()
+
+    assert fin["premiere"] is False
+    assert fin["premiere_auto"] == {
+        "ok": False,
+        "texto": "No se generó el proyecto de Premiere: no existe la "
+                 f"plantilla {plantilla}.",
+    }
+    assert proyecto.llamadas == []
+
+
+def test_fin_lleva_premiere_false_sin_plantilla(tmp_path, monkeypatch):
+    monkeypatch.setattr(gui.prproj, "PLANTILLA",
+                        tmp_path / "no-existe.prproj")
+    proyecto = ProyectoFalso(tmp_path / "Copia.prproj")
+    monkeypatch.setattr(gui.prproj, "proyecto_de_volcado", proyecto)
+    tarjeta = tarjeta_falsa(tmp_path)
+    crear_bruto(tarjeta, "C0001.MP4", 10, mtime=ts(2024, 11, 5))
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+        api.volcar("Copia", str(tmp_path / "base"), [1])
+        fin = esperar_evento(ventana, "fin")
+    finally:
+        api._al_cerrar()
+
+    assert fin["premiere"] is False
+    assert proyecto.llamadas == []
+
+
+def test_premiere_abrir_crea_con_los_brutos_y_abre_el_proyecto(tmp_path, monkeypatch):
+    tarjeta = tarjeta_falsa(tmp_path)
+    for n, tamano in ((1, 10), (2, 20), (3, 30)):
+        crear_bruto(tarjeta, f"C000{n}.MP4", tamano, mtime=ts(2024, 11, 5))
+    base = tmp_path / "base"
+    destino = base / "Copia"
+    destino.mkdir(parents=True)
+    (destino / "C0001.MP4").write_bytes(b"\0" * 10)   # omitido
+    (destino / "C0002.MP4").write_bytes(b"\0" * 999)  # reemplazado
+
+    monkeypatch.setattr(gui.prproj, "PLANTILLA", plantilla_de_prueba(tmp_path))
+    creado = destino / "Copia.prproj"
+    proyecto = ProyectoFalso(creado)
+    monkeypatch.setattr(gui.prproj, "proyecto_de_volcado", proyecto)
+    abiertos = []
+    monkeypatch.setattr(gui, "abrir_con_sistema", abiertos.append)
+
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+        api.volcar("Copia", str(base), [1])
+        esperar_evento(ventana, "fin")
+        primera = api.premiere_abrir()
+        segunda = api.premiere_abrir()
+    finally:
+        api._al_cerrar()
+
+    assert len(proyecto.llamadas) == 1
+    destino_recibido, brutos = proyecto.llamadas[0]
+    assert destino_recibido == destino
+    assert [p.name for p in brutos] == [
+        "C0001.MP4", "C0002.MP4", "C0003.MP4"]
+    assert abiertos == [creado, creado]
+    esperado = {"ok": True,
+                "texto": f"Proyecto de Premiere creado y abierto: {creado}"}
+    assert primera == esperado
+    assert segunda == esperado
+
+
+def test_premiere_abrir_si_falla_la_creacion_no_abre(tmp_path, monkeypatch):
+    monkeypatch.setattr(gui.prproj, "PLANTILLA", plantilla_de_prueba(tmp_path))
+
+    def proyecto_roto(*args):
+        raise gui.prproj.ErrorPremiere("plantilla rota")
+
+    monkeypatch.setattr(gui.prproj, "proyecto_de_volcado", proyecto_roto)
+    abiertos = []
+    monkeypatch.setattr(gui, "abrir_con_sistema", abiertos.append)
+    tarjeta = tarjeta_falsa(tmp_path)
+    crear_bruto(tarjeta, "C0001.MP4", 10, mtime=ts(2024, 11, 5))
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+        api.volcar("Copia", str(tmp_path / "base"), [1])
+        esperar_evento(ventana, "fin")
+        respuesta = api.premiere_abrir()
+    finally:
+        api._al_cerrar()
+
+    assert respuesta == {
+        "ok": False,
+        "texto": "No se pudo crear el proyecto de Premiere: plantilla rota",
+    }
+    assert abiertos == []
+
+
+def test_premiere_abrir_si_no_se_puede_abrir_da_ok_false(tmp_path, monkeypatch):
+    monkeypatch.setattr(gui.prproj, "PLANTILLA", plantilla_de_prueba(tmp_path))
+    creado = tmp_path / "base" / "Copia" / "Copia.prproj"
+    proyecto = ProyectoFalso(creado)
+    monkeypatch.setattr(gui.prproj, "proyecto_de_volcado", proyecto)
+
+    def abrir_roto(ruta):
+        raise OSError("no hay programa asociado")
+
+    monkeypatch.setattr(gui, "abrir_con_sistema", abrir_roto)
+    tarjeta = tarjeta_falsa(tmp_path)
+    crear_bruto(tarjeta, "C0001.MP4", 10, mtime=ts(2024, 11, 5))
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+        api.volcar("Copia", str(tmp_path / "base"), [1])
+        esperar_evento(ventana, "fin")
+        primera = api.premiere_abrir()
+        segunda = api.premiere_abrir()
+    finally:
+        api._al_cerrar()
+
+    esperado = {
+        "ok": False,
+        "texto": f"Proyecto de Premiere creado en {creado}, pero no se pudo "
+                 "abrir: no hay programa asociado. Ábrelo a mano.",
+    }
+    assert primera == esperado
+    assert segunda == esperado
+    assert len(proyecto.llamadas) == 1
+
+
+def test_premiere_abrir_sin_volcado_y_tras_reiniciar_da_ok_false(tmp_path, monkeypatch):
+    mensaje = ("No hay ningún volcado terminado para crear el proyecto "
+               "de Premiere.")
+    api, ventana = api_de_prueba(tmp_path)
+    try:
+        assert api.premiere_abrir() == {"ok": False, "texto": mensaje}
+
+        monkeypatch.setattr(gui.prproj, "PLANTILLA",
+                            plantilla_de_prueba(tmp_path))
+        proyecto = ProyectoFalso(tmp_path / "Copia.prproj")
+        monkeypatch.setattr(gui.prproj, "proyecto_de_volcado", proyecto)
+        tarjeta = tarjeta_falsa(tmp_path)
+        crear_bruto(tarjeta, "C0001.MP4", 10, mtime=ts(2024, 11, 5))
+        api.usar_tarjeta(str(tarjeta))
+        esperar_evento(ventana, "tarjeta")
+        api.volcar("Copia", str(tmp_path / "base"), [1])
+        esperar_evento(ventana, "fin")
+        assert api.reiniciar() is True
+        respuesta = api.premiere_abrir()
+    finally:
+        api._al_cerrar()
+
+    assert respuesta == {"ok": False, "texto": mensaje}
+    assert proyecto.llamadas == []
+
+
+def test_abrir_con_sistema_usa_startfile_en_windows_y_open_en_mac(tmp_path, monkeypatch):
+    ruta = tmp_path / "Proyecto.prproj"
+    startfile = []
+    monkeypatch.setattr(gui.os, "startfile", startfile.append, raising=False)
+    monkeypatch.setattr(gui.os, "name", "nt")
+    gui.abrir_con_sistema(ruta)
+    assert startfile == [str(ruta)]
+
+    popen = []
+    monkeypatch.setattr(gui.os, "name", "posix")
+    monkeypatch.setattr(gui.subprocess, "Popen", popen.append)
+    gui.abrir_con_sistema(ruta)
+    assert popen == [["open", str(ruta)]]

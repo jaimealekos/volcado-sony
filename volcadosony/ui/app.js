@@ -13,6 +13,7 @@ const MB = 1e6;
 const GB = 1e9;
 const CONFIRMAR_MS = 4000;
 const STOP_DEL = "Detener y borrar lo copiado";
+const ZOOM_RETARDO_MS = 350;   // en la rejilla de clips, para no destellar al pasar
 
 
 const view = {
@@ -20,7 +21,13 @@ const view = {
   jornadas: [],
   jornadaPorIndice: new Map(),
   imagenes: new Map(),
+  // Clips elegidos de cada jornada: indice -> Set de posiciones.
+  seleccion: new Map(),
+  // Jornada con el anexo de clips abierto (una cada vez) o null.
+  abierta: null,
+  ancla: null,
   zoomTimer: null,
+  zoomRetardo: null,
   destino: "",
   existe: false,
   valido: false,
@@ -34,6 +41,10 @@ const view = {
   pausado: false,
   tituloVolcado: "",
   confirmarBorrarTimer: null,
+  volcadoPendiente: null,
+  proxiesACrear: 0,
+  // Opciones guardadas con el panel de la tuerca; se aplican al próximo volcado.
+  opciones: { premiereAuto: true, premiereVersion: "2024" },
 };
 
 const $ = (selector) => document.querySelector(selector);
@@ -109,7 +120,9 @@ function mostrarEstado(clase, glifo, texto, girando = false) {
   linea.hidden = false;
   linea.className = `status status--${clase}`;
   const simbolo = crear("span", "status__glyph", glifo);
+  const opciones = $("#options-open");
   linea.replaceChildren(simbolo, crear("span", "status__text", texto));
+  if (opciones) linea.append(opciones);
   if (girando) {
     let indice = 0;
     simbolo.textContent = SPINNER[indice++ % SPINNER.length];
@@ -131,6 +144,7 @@ function ocultarDesdeTarjeta() {
   $("#sec-dest").hidden = true;
   $("#sec-days").hidden = true;
   $("#sec-space").hidden = true;
+  $("#sec-proxies").hidden = true;
 }
 
 function mostrarTarjetas(rutas) {
@@ -211,10 +225,18 @@ function crearMiniatura(jornada, cual, nombre) {
   return miniatura;
 }
 
+function clipsDe(jornada) {
+  return Array.isArray(jornada.clips) ? jornada.clips : [];
+}
+
 function pintarJornadas(jornadas) {
   view.jornadas = jornadas;
   view.jornadaPorIndice = new Map(jornadas.map((j) => [j.indice, j]));
   view.imagenes = new Map();
+  view.seleccion = new Map(jornadas.map((j) =>
+    [j.indice, new Set(clipsDe(j).map((_, posicion) => posicion))]));
+  view.abierta = null;
+  view.ancla = null;
   const contenedor = $("#days");
   contenedor.replaceChildren();
 
@@ -223,6 +245,7 @@ function pintarJornadas(jornadas) {
     check.type = "checkbox";
     check.checked = true;
     check.dataset.indice = String(jornada.indice);
+    check.setAttribute("aria-label", `${jornada.titulo}, ${jornada.fecha}`);
     const caja = crear("span", "check__box");
     caja.setAttribute("aria-hidden", "true");
     const etiqueta = crear("label", "check");
@@ -238,8 +261,22 @@ function pintarJornadas(jornadas) {
 
     const nombres = [jornada.nombres.join("  ")];
     if (jornada.mas) nombres.push(`y ${jornada.mas} más...`);
+    const linea = crear("span", "day__line");
+    const elegidos = crear("span", "day__picked");
+    elegidos.dataset.indice = String(jornada.indice);
+    elegidos.hidden = true;
+    linea.append(elegidos, crear("span", "day__names", nombres.join("  ")));
+    if (clipsDe(jornada).length > 1) {
+      const elegir = crear("button", "btn day__pick", "Elegir clips ▸");
+      elegir.type = "button";
+      elegir.dataset.indice = String(jornada.indice);
+      elegir.setAttribute("aria-expanded", "false");
+      elegir.setAttribute("aria-controls", `picker-${jornada.indice}`);
+      elegir.addEventListener("click", () => alternarAnexo(jornada.indice));
+      linea.append(elegir);
+    }
     const cuerpo = crear("span", "day__body");
-    cuerpo.append(titulo, crear("span", "day__names", nombres.join("  ")));
+    cuerpo.append(titulo, linea);
 
     const miniaturas = crear("div", "day__thumbs");
     const cuales = Number(jornada.brutos) > 1
@@ -251,8 +288,12 @@ function pintarJornadas(jornadas) {
     }
 
     const fila = crear("div", "day");
+    fila.dataset.indice = String(jornada.indice);
     fila.append(etiqueta, cuerpo, miniaturas);
-    contenedor.append(fila);
+    const anexo = crear("div", "picker");
+    anexo.id = `picker-${jornada.indice}`;
+    anexo.hidden = true;
+    contenedor.append(fila, anexo);
   }
 
   $("#all-days").checked = true;
@@ -282,6 +323,38 @@ function pintarMiniatura(evento) {
   imagen.src = datos;
   imagen.alt = "";
   miniatura.replaceChildren(imagen);
+
+  // La misma imagen sirve para su casilla en el anexo de clips.
+  const jornada = view.jornadaPorIndice.get(Number(evento.indice));
+  if (jornada) {
+    const posicion = evento.cual === "primero" ? 0 : clipsDe(jornada).length - 1;
+    if (!view.imagenes.has(claveClip(jornada.indice, posicion))) {
+      pintarMiniaturaClip({ indice: jornada.indice, posicion, datos });
+    }
+  }
+}
+
+function claveClip(indice, posicion) {
+  return `${indice}|c${posicion}`;
+}
+
+function pintarMiniaturaClip(evento) {
+  const datos = typeof evento.datos === "string" ? evento.datos : "";
+  const valida = datos.startsWith("data:image/jpeg;base64,");
+  if (valida) view.imagenes.set(claveClip(evento.indice, evento.posicion), { datos });
+  const casilla = document.querySelector(
+    `#picker-${Number(evento.indice)} .clip[data-pos="${Number(evento.posicion)}"] .clip__img`);
+  if (!casilla) return;
+  if (!valida) {
+    if (!casilla.querySelector("img")) {
+      casilla.replaceChildren(crear("span", "thumb__none", "sin imagen"));
+    }
+    return;
+  }
+  const imagen = crear("img");
+  imagen.src = datos;
+  imagen.alt = "";
+  casilla.replaceChildren(imagen);
 }
 
 function posicionarZoom(miniatura) {
@@ -310,22 +383,27 @@ function abrirZoom(miniatura) {
   const clave = claveMiniatura(miniatura.dataset.indice, miniatura.dataset.cual);
   const imagen = view.imagenes.get(clave);
   if (!imagen) return;
-
-  const zoom = $("#zoom");
-  clearTimeout(view.zoomTimer);
-  view.zoomTimer = null;
-  $("#zoom-img").src = imagen.datos;
   const etiqueta = miniatura.dataset.cual === "primero"
     ? "Primer clip"
     : "Último clip";
-  $("#zoom-foot").textContent = `${etiqueta} · ${imagen.nombre}`;
+  mostrarZoom(miniatura, imagen.datos, `${etiqueta} · ${imagen.nombre}`);
+}
+
+function mostrarZoom(ancla, datos, pie) {
+  const zoom = $("#zoom");
+  clearTimeout(view.zoomTimer);
+  view.zoomTimer = null;
+  $("#zoom-img").src = datos;
+  $("#zoom-foot").textContent = pie;
   zoom.hidden = false;
-  posicionarZoom(miniatura);
+  posicionarZoom(ancla);
   void zoom.offsetWidth;
   zoom.classList.add("is-open");
 }
 
 function cerrarZoom() {
+  clearTimeout(view.zoomRetardo);
+  view.zoomRetardo = null;
   const zoom = $("#zoom");
   if (zoom.hidden) return;
   zoom.classList.remove("is-open");
@@ -337,21 +415,259 @@ function cerrarZoom() {
   }, reducido ? 0 : 120);
 }
 
+/* --------------------------- Anexo de clips ----------------------------- */
+
+// Datos de lo elegido en una jornada: clips, proxies y bytes necesarios.
+function cuentaJornada(indice) {
+  const jornada = view.jornadaPorIndice.get(indice);
+  const elegidos = view.seleccion.get(indice) ?? new Set();
+  const cuenta = { brutos: 0, proxies: 0, necesario: 0, total: 0 };
+  if (!jornada) return cuenta;
+  const clips = clipsDe(jornada);
+  cuenta.total = clips.length;
+  for (const posicion of elegidos) {
+    const clip = clips[posicion];
+    if (!clip) continue;
+    cuenta.brutos += 1;
+    cuenta.proxies += clip.proxy ? 1 : 0;
+    cuenta.necesario += Number(clip.necesario) || 0;
+  }
+  return cuenta;
+}
+
+function textoCuenta(cuenta) {
+  return `${cuenta.brutos} de ${cuenta.total} clips · ${formatearTamano(cuenta.necesario)}`;
+}
+
+function sinExtension(nombre) {
+  return String(nombre).replace(/\.[^.]+$/, "");
+}
+
+function alternarAnexo(indice) {
+  if (view.abierta === indice) cerrarAnexo();
+  else abrirAnexo(indice);
+}
+
+function cerrarAnexo() {
+  if (view.abierta === null) return;
+  const indice = view.abierta;
+  view.abierta = null;
+  view.ancla = null;
+  cerrarZoom();
+  const anexo = document.getElementById(`picker-${indice}`);
+  if (anexo) {
+    anexo.hidden = true;
+    anexo.replaceChildren();
+  }
+  const boton = document.querySelector(`.day__pick[data-indice="${indice}"]`);
+  if (boton) {
+    boton.setAttribute("aria-expanded", "false");
+    boton.textContent = "Elegir clips ▸";
+  }
+  document.querySelector(`.day[data-indice="${indice}"]`)?.classList.remove("is-open");
+}
+
+function abrirAnexo(indice) {
+  const jornada = view.jornadaPorIndice.get(indice);
+  const anexo = document.getElementById(`picker-${indice}`);
+  if (!jornada || !anexo || view.volcando || view.terminado) return;
+  cerrarAnexo();
+  view.abierta = indice;
+  view.ancla = null;
+
+  const cuenta = crear("span", "picker__count");
+  const herramientas = crear("span", "picker__tools");
+  for (const [texto, accion] of [["Todos", "todos"], ["Ninguno", "ninguno"],
+    ["Invertir", "invertir"]]) {
+    const boton = crear("button", "btn", texto);
+    boton.type = "button";
+    boton.addEventListener("click", () => elegirEnBloque(indice, accion));
+    herramientas.append(boton);
+  }
+  const cerrar = crear("button", "btn", "Cerrar ▴");
+  cerrar.type = "button";
+  cerrar.addEventListener("click", () => {
+    cerrarAnexo();
+    document.querySelector(`.day__pick[data-indice="${indice}"]`)?.focus();
+  });
+  herramientas.append(cerrar);
+  const barra = crear("div", "picker__bar");
+  barra.append(cuenta, herramientas);
+
+  const rejilla = crear("div", "picker__grid");
+  rejilla.setAttribute("role", "group");
+  rejilla.setAttribute("aria-label", `Clips del ${jornada.titulo}`);
+  clipsDe(jornada).forEach((clip, posicion) => {
+    rejilla.append(crearCasillaClip(jornada, clip, posicion));
+  });
+
+  anexo.replaceChildren(barra, rejilla, crear("p", "picker__hint",
+    "Clic: marca o quita · Mayús+clic: un tramo seguido · "
+      + "ratón encima: ampliar · Esc: cerrar"));
+  anexo.hidden = false;
+
+  const boton = document.querySelector(`.day__pick[data-indice="${indice}"]`);
+  boton?.setAttribute("aria-expanded", "true");
+  if (boton) boton.textContent = "Elegir clips ▾";
+  document.querySelector(`.day[data-indice="${indice}"]`)?.classList.add("is-open");
+
+  pintarSeleccion();
+  llamar("miniaturas_jornada", indice);
+  const reducido = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  anexo.scrollIntoView({ block: "nearest", behavior: reducido ? "auto" : "smooth" });
+}
+
+function crearCasillaClip(jornada, clip, posicion) {
+  const casilla = crear("button", "clip");
+  casilla.type = "button";
+  casilla.dataset.pos = String(posicion);
+  casilla.setAttribute("role", "checkbox");
+  const pie = `${clip.nombre} · ${clip.hora} · ${formatearTamano(Number(clip.tamano) || 0)}`
+    + (clip.proxy ? " · con proxy" : "");
+  casilla.setAttribute("aria-label", pie);
+
+  const imagen = crear("span", "clip__img");
+  const guardada = view.imagenes.get(claveClip(jornada.indice, posicion));
+  if (guardada) {
+    const img = crear("img");
+    img.src = guardada.datos;
+    img.alt = "";
+    imagen.append(img);
+  } else {
+    imagen.append(crear("span", "clip__wait", "…"));
+  }
+  const marca = crear("span", "clip__mark");
+  marca.setAttribute("aria-hidden", "true");
+  const rotulo = crear("span", "clip__cap");
+  rotulo.append(
+    crear("b", null, sinExtension(clip.nombre)),
+    document.createTextNode(` ${String(clip.hora).slice(0, 5)}`),
+    crear("span", "clip__size", formatearTamano(Number(clip.tamano) || 0)),
+  );
+  casilla.append(imagen, marca, rotulo);
+
+  casilla.addEventListener("click", (evento) =>
+    pulsarClip(jornada.indice, posicion, evento.shiftKey));
+  const ampliar = () => {
+    clearTimeout(view.zoomRetardo);
+    view.zoomRetardo = setTimeout(() => {
+      const datos = view.imagenes.get(claveClip(jornada.indice, posicion))?.datos;
+      if (datos) mostrarZoom(casilla, datos, pie);
+    }, ZOOM_RETARDO_MS);
+  };
+  casilla.addEventListener("mouseenter", ampliar);
+  casilla.addEventListener("mouseleave", cerrarZoom);
+  casilla.addEventListener("focus", ampliar);
+  casilla.addEventListener("blur", cerrarZoom);
+  return casilla;
+}
+
+// Clic: marca o quita un clip. Con Mayúsculas, todo el tramo desde el último
+// clip pulsado toma el nuevo estado del clip pulsado.
+function pulsarClip(indice, posicion, tramo) {
+  if (view.volcando || view.terminado) return;
+  const elegidos = view.seleccion.get(indice);
+  if (!elegidos) return;
+  const marcar = !elegidos.has(posicion);
+  let desde = posicion;
+  let hasta = posicion;
+  if (tramo && view.ancla !== null) {
+    desde = Math.min(view.ancla, posicion);
+    hasta = Math.max(view.ancla, posicion);
+  }
+  for (let p = desde; p <= hasta; p += 1) {
+    if (marcar) elegidos.add(p);
+    else elegidos.delete(p);
+  }
+  view.ancla = posicion;
+  pintarSeleccion();
+}
+
+function elegirEnBloque(indice, accion) {
+  const jornada = view.jornadaPorIndice.get(indice);
+  const elegidos = view.seleccion.get(indice);
+  if (!jornada || !elegidos || view.volcando || view.terminado) return;
+  const todas = clipsDe(jornada).map((_, posicion) => posicion);
+  const nuevas = accion === "todos"
+    ? todas
+    : accion === "ninguno"
+      ? []
+      : todas.filter((posicion) => !elegidos.has(posicion));
+  view.seleccion.set(indice, new Set(nuevas));
+  view.ancla = null;
+  pintarSeleccion();
+}
+
+function elegirJornada(indice, entera) {
+  const jornada = view.jornadaPorIndice.get(indice);
+  if (!jornada) return;
+  view.seleccion.set(indice,
+    new Set(entera ? clipsDe(jornada).map((_, posicion) => posicion) : []));
+}
+
+function pintarAnexo() {
+  if (view.abierta === null) return;
+  const anexo = document.getElementById(`picker-${view.abierta}`);
+  if (!anexo) return;
+  const elegidos = view.seleccion.get(view.abierta) ?? new Set();
+  for (const casilla of anexo.querySelectorAll(".clip")) {
+    const marcada = elegidos.has(Number(casilla.dataset.pos));
+    casilla.classList.toggle("is-on", marcada);
+    casilla.setAttribute("aria-checked", marcada ? "true" : "false");
+  }
+  const cuenta = anexo.querySelector(".picker__count");
+  if (cuenta) escribir(cuenta, textoCuenta(cuentaJornada(view.abierta)));
+}
+
+/* ------------------------------ Selección ------------------------------- */
+
+// Jornadas con al menos un clip elegido.
 function indicesMarcados() {
-  return [...document.querySelectorAll("#days input:checked")]
-    .map((check) => Number(check.dataset.indice));
+  return view.jornadas
+    .map((jornada) => jornada.indice)
+    .filter((indice) => (view.seleccion.get(indice)?.size ?? 0) > 0);
+}
+
+// Para Python: solo las jornadas elegidas a medias, {"indice": [posiciones]}.
+function clipsElegidos() {
+  const eleccion = {};
+  for (const jornada of view.jornadas) {
+    const elegidos = view.seleccion.get(jornada.indice) ?? new Set();
+    if (elegidos.size > 0 && elegidos.size < clipsDe(jornada).length) {
+      eleccion[String(jornada.indice)] = [...elegidos].sort((a, b) => a - b);
+    }
+  }
+  return eleccion;
 }
 
 function resumenSeleccion() {
   const total = { brutos: 0, proxies: 0, necesario: 0 };
   for (const indice of indicesMarcados()) {
-    const jornada = view.jornadaPorIndice.get(indice);
-    if (!jornada) continue;
-    total.brutos += Number(jornada.brutos) || 0;
-    total.proxies += Number(jornada.proxies) || 0;
-    total.necesario += Number(jornada.necesario) || 0;
+    const cuenta = cuentaJornada(indice);
+    total.brutos += cuenta.brutos;
+    total.proxies += cuenta.proxies;
+    total.necesario += cuenta.necesario;
   }
   return total;
+}
+
+// Casilla de cada jornada: [x] entera, [-] a medias, [ ] nada; y el aviso
+// «n de m clips» cuando está a medias.
+function pintarJornadasMarcadas() {
+  for (const jornada of view.jornadas) {
+    const cuenta = cuentaJornada(jornada.indice);
+    const check = document.querySelector(`#days input[data-indice="${jornada.indice}"]`);
+    if (check) {
+      check.checked = cuenta.total > 0 && cuenta.brutos === cuenta.total;
+      check.indeterminate = cuenta.brutos > 0 && cuenta.brutos < cuenta.total;
+    }
+    const aviso = document.querySelector(`.day__picked[data-indice="${jornada.indice}"]`);
+    if (aviso) {
+      const parcial = cuenta.brutos > 0 && cuenta.brutos < cuenta.total;
+      aviso.hidden = !parcial;
+      escribir(aviso, parcial ? `${cuenta.brutos}/${cuenta.total} clips` : "");
+    }
+  }
 }
 
 function puedeVolcar() {
@@ -362,6 +678,9 @@ function puedeVolcar() {
 }
 
 function pintarSeleccion() {
+  ocultarProxies();
+  pintarJornadasMarcadas();
+  pintarAnexo();
   const total = resumenSeleccion();
   escribir(
     $("#selection"),
@@ -369,7 +688,10 @@ function pintarSeleccion() {
       + formatearTamano(total.necesario),
   );
   const marcadas = indicesMarcados().length;
-  const todas = view.jornadas.length > 0 && marcadas === view.jornadas.length;
+  const todas = view.jornadas.length > 0 && view.jornadas.every((jornada) => {
+    const cuenta = cuentaJornada(jornada.indice);
+    return cuenta.brutos === cuenta.total;
+  });
   $("#all-days").checked = todas;
   $("#all-days").indeterminate = marcadas > 0 && !todas;
   $("#btn-dump").disabled = !puedeVolcar();
@@ -411,6 +733,27 @@ function pintarDestino() {
     nota.className = "note";
     escribir(nota, `Destino: ${view.destino}`);
   }
+}
+
+/* -------------------------------- Proxies ------------------------------- */
+
+function ocultarProxies() {
+  const seccion = $("#sec-proxies");
+  if (seccion) seccion.hidden = true;
+}
+
+function mostrarProxies(nombres, puedeCrear) {
+  const texto = nombres.length === 1
+    ? "1 clip no tiene proxy:"
+    : `${nombres.length} clips no tienen proxy:`;
+  $("#proxies-text").textContent = puedeCrear
+    ? texto
+    : `${texto} No se encontró ffmpeg para crearlos.`;
+  $("#proxies-list").replaceChildren(
+    ...nombres.map((nombre) => crear("li", null, nombre)));
+  $("#proxies-create").hidden = !puedeCrear;
+  $("#sec-proxies").hidden = false;
+  revelar("sec-proxies");
 }
 
 /* ------------------------------- Volcado -------------------------------- */
@@ -502,6 +845,7 @@ function pintarProgreso(progreso) {
   pintarBarra("file", progreso.fichero,
     progreso.fichero_hecho, progreso.fichero_total, 0,
     progreso.segundos, null, false, progreso.tipo);
+  $("#pr-file-note").hidden = progreso.creando !== true;
   pintarBarra("lote", progreso.lote,
     progreso.lote_hecho, progreso.lote_total, 0,
     progreso.segundos, null, false);
@@ -519,28 +863,39 @@ function anadirError(texto) {
 
 function bloquear(activo) {
   for (const selector of ["#dest-name", "#dest-path", "#dest-browse",
-    "#all-days", "#days input"]) {
+    "#all-days", "#days input", "#days button", "#options-open"]) {
     for (const nodo of document.querySelectorAll(selector)) nodo.disabled = activo;
   }
   $("#btn-dump").disabled = activo || !puedeVolcar();
 }
 
-// Datos de la tira de película: peso y miniaturas de cada jornada marcada.
+// Datos de la tira de película: peso de lo elegido y miniaturas de cada
+// jornada; si se eligieron clips sueltos, las del primero y último elegidos.
 function jornadasPelicula(indices) {
   return indices.map((indice) => {
-    const jornada = view.jornadaPorIndice.get(indice);
-    const imagen = (cual) => view.imagenes.get(claveMiniatura(indice, cual))?.datos ?? null;
-    return { peso: Number(jornada.necesario), primero: imagen("primero"), ultimo: imagen("ultimo") };
+    const elegidos = [...(view.seleccion.get(indice) ?? [])].sort((a, b) => a - b);
+    const imagen = (cual, posicion) =>
+      view.imagenes.get(claveClip(indice, posicion))?.datos
+        ?? view.imagenes.get(claveMiniatura(indice, cual))?.datos ?? null;
+    return {
+      peso: cuentaJornada(indice).necesario,
+      primero: imagen("primero", elegidos[0]),
+      ultimo: imagen("ultimo", elegidos[elegidos.length - 1]),
+    };
   });
 }
 
-function empezarVolcado(nombre, ruta, indices) {
+function empezarVolcado(nombre, ruta, indices, clips, crearProxies = false) {
+  cerrarAnexo();
   view.volcando = true;
   view.ajustarAlto = true;
+  ocultarProxies();
   $("#sec-space").hidden = true;
   $("#sec-progress").hidden = false;
   const total = resumenSeleccion();
+  const aCrear = crearProxies ? view.proxiesACrear : 0;
   view.tituloVolcado = `Volcando ${total.brutos} brutos + ${total.proxies} proxies`
+    + (aCrear > 0 ? ` + ${aCrear} a crear` : "")
     + ` · ${formatearTamano(total.necesario)}`;
   view.pausado = false;
   $("#dump-controls").hidden = false;
@@ -556,32 +911,47 @@ function empezarVolcado(nombre, ruta, indices) {
   pintarSeleccion();
   revelar("sec-progress");
   ajustarAltoVentana();
-  llamar("volcar", nombre, ruta, indices);
+  llamar("volcar", nombre, ruta, indices, clips, crearProxies === true,
+    view.opciones.premiereAuto === true);
+}
+
+function mostrarErrorEspacio(respuesta) {
+  const mensaje = typeof respuesta.mensaje === "string" && respuesta.mensaje
+    ? respuesta.mensaje
+    : "No se pudo comprobar el espacio libre: revisa el destino e "
+      + "inténtalo de nuevo.";
+  $("#space-text").textContent = `✖ ${mensaje}`;
+  $("#sec-space").hidden = false;
+  revelar("sec-space");
 }
 
 async function pedirVolcado() {
   if (view.pidiendo || !puedeVolcar()) return;
   view.pidiendo = true;
   $("#btn-dump").disabled = true;
+  let panel = null;
   try {
     const nombre = $("#dest-name").value;
     const ruta = $("#dest-path").value;
     const indices = indicesMarcados();
-    const respuesta = await llamar("preparar", nombre, ruta, indices);
+    const clips = clipsElegidos();
+    const respuesta = await llamar(
+      "preparar", nombre, ruta, indices, clips, false);
     if (respuesta.ok !== true) {
-      const mensaje = typeof respuesta.mensaje === "string" && respuesta.mensaje
-        ? respuesta.mensaje
-        : "No se pudo comprobar el espacio libre: revisa el destino e "
-          + "inténtalo de nuevo.";
-      $("#space-text").textContent = `✖ ${mensaje}`;
-      $("#sec-space").hidden = false;
-      revelar("sec-space");
+      mostrarErrorEspacio(respuesta);
       return;
     }
-    empezarVolcado(nombre, ruta, indices);
+    const sinProxy = Array.isArray(respuesta.sin_proxy) ? respuesta.sin_proxy : [];
+    if (sinProxy.length > 0) {
+      view.volcadoPendiente = { nombre, ruta, indices, clips };
+      panel = { sinProxy, puedeCrear: respuesta.puede_crear === true };
+      return;
+    }
+    empezarVolcado(nombre, ruta, indices, clips, false);
   } finally {
     view.pidiendo = false;
     pintarSeleccion();
+    if (panel) mostrarProxies(panel.sinProxy, panel.puedeCrear);
   }
 }
 
@@ -613,16 +983,57 @@ function pintarResultado(evento) {
   caja.append(crear("p", falloRegistro ? "result__log result__log--err" : "result__log",
     evento.registro));
 
-  caja.append(accionesFinales());
+  caja.append(accionesFinales(evento.premiere === true));
+
+  if (evento.premiere_auto && typeof evento.premiere_auto === "object") {
+    pintarLogPremiere(evento.premiere_auto);
+  }
 
   $("#sec-result").hidden = false;
   revelar("sec-result");
 }
 
+// Pinta el resultado de `premiere_abrir` bajo la línea del registro,
+// sustituyendo la anterior si se pulsa otra vez.
+function pintarLogPremiere(respuesta) {
+  const caja = $("#result");
+  let linea = caja.querySelector("p.result__log[data-premiere]");
+  if (!linea) {
+    linea = crear("p", "result__log");
+    linea.dataset.premiere = "si";
+    const registro = caja.querySelector("p.result__log:not([data-premiere])");
+    if (registro) registro.after(linea);
+    else caja.append(linea);
+  }
+  linea.classList.toggle("result__log--err", respuesta.ok !== true);
+  escribir(linea, typeof respuesta.texto === "string" ? respuesta.texto : "");
+}
+
+// Botón que crea el proyecto de Premiere y lo abre en un solo clic.
+function botonPremiere() {
+  const boton = crear("button", "btn btn--primary",
+    "Crear proyecto de Premiere y abrirlo");
+  boton.type = "button";
+  boton.addEventListener("click", async () => {
+    boton.disabled = true;
+    const respuesta = await llamar("premiere_abrir");
+    pintarLogPremiere(respuesta);
+    const texto = typeof respuesta.texto === "string" ? respuesta.texto : "";
+    const creado = respuesta.ok === true
+      || texto.startsWith("Proyecto de Premiere creado");
+    boton.textContent = creado
+      ? "Abrir proyecto de Premiere"
+      : "Crear proyecto de Premiere y abrirlo";
+    boton.disabled = false;
+  });
+  return boton;
+}
+
 // Botones del final, tanto si el volcado terminó como si se detuvo.
-function accionesFinales() {
+function accionesFinales(premiere = false) {
   const acciones = crear("div", "result__actions");
-  const salir = crear("button", "btn btn--primary", "Salir");
+  if (premiere) acciones.append(botonPremiere());
+  const salir = crear("button", premiere ? "btn" : "btn btn--primary", "Salir");
   salir.type = "button";
   salir.addEventListener("click", () => llamar("salir"));
   const reiniciar = crear("button", "btn", "Reiniciar");
@@ -725,6 +1136,10 @@ function aplicar(evento) {
       pintarMiniatura(evento);
       break;
 
+    case "miniatura_clip":
+      pintarMiniaturaClip(evento);
+      break;
+
     case "aviso":
       avisar(evento.texto);
       break;
@@ -753,9 +1168,70 @@ function aplicar(evento) {
   }
 }
 
+/* ------------------------------- Opciones -------------------------------- */
+
+function pintarOpciones() {
+  $("#opt-premiere-auto").checked = view.opciones.premiereAuto === true;
+  $("#opt-premiere-version").value = view.opciones.premiereVersion;
+  actualizarOpciones();
+}
+
+function actualizarOpciones() {
+  const activo = $("#opt-premiere-auto").checked;
+  $("#opt-premiere-version").disabled = !activo;
+  $("#options-version-row").classList.toggle("is-off", !activo);
+}
+
+function abrirOpciones() {
+  const modal = $("#options-modal");
+  if (!modal.hidden) return;
+  pintarOpciones();
+  modal.hidden = false;
+  document.querySelector(".app").inert = true;
+  $("#options-open").setAttribute("aria-expanded", "true");
+  $("#opt-premiere-auto").focus();
+}
+
+function cerrarOpciones() {
+  const modal = $("#options-modal");
+  if (modal.hidden) return;
+  modal.hidden = true;
+  document.querySelector(".app").inert = false;
+  $("#options-open").setAttribute("aria-expanded", "false");
+  $("#options-open").focus();
+}
+
+function guardarOpciones() {
+  view.opciones.premiereAuto = $("#opt-premiere-auto").checked;
+  view.opciones.premiereVersion = $("#opt-premiere-version").value;
+  cerrarOpciones();
+}
+
+function contenerFocoModal(evento) {
+  const modal = $("#options-modal");
+  if (modal.hidden || evento.key !== "Tab") return;
+  const enfocables = [...modal.querySelectorAll("button, input, select")]
+    .filter((nodo) => !nodo.disabled);
+  if (enfocables.length === 0) return;
+  const primero = enfocables[0];
+  const ultimo = enfocables[enfocables.length - 1];
+  if (evento.shiftKey && document.activeElement === primero) {
+    evento.preventDefault();
+    ultimo.focus();
+  } else if (!evento.shiftKey && document.activeElement === ultimo) {
+    evento.preventDefault();
+    primero.focus();
+  }
+}
+
 /* ------------------------------- Controles ------------------------------ */
 
 function conectarControles() {
+  $("#options-open").addEventListener("click", abrirOpciones);
+  $("#options-save").addEventListener("click", guardarOpciones);
+  $("#options-discard").addEventListener("click", cerrarOpciones);
+  $("#opt-premiere-auto").addEventListener("change", actualizarOpciones);
+
   $("#card-use").addEventListener("click", () => {
     const texto = $("#card-input").value;
     if (texto.trim()) llamar("usar_tarjeta", texto);
@@ -791,12 +1267,30 @@ function conectarControles() {
   });
 
   $("#all-days").addEventListener("change", (evento) => {
-    for (const check of document.querySelectorAll("#days input")) {
-      check.checked = evento.target.checked;
+    for (const jornada of view.jornadas) {
+      elegirJornada(jornada.indice, evento.target.checked);
     }
     pintarSeleccion();
   });
-  $("#days").addEventListener("change", pintarSeleccion);
+  // Casilla de una jornada: entera o nada (a medias, un clic la completa).
+  $("#days").addEventListener("change", (evento) => {
+    const check = evento.target;
+    if (!(check instanceof HTMLInputElement) || !check.dataset.indice) return;
+    elegirJornada(Number(check.dataset.indice), check.checked);
+    pintarSeleccion();
+  });
+  document.addEventListener("keydown", (evento) => {
+    contenerFocoModal(evento);
+    if (evento.key === "Escape" && !$("#options-modal").hidden) {
+      evento.preventDefault();
+      cerrarOpciones();
+      return;
+    }
+    if (evento.key !== "Escape" || view.abierta === null) return;
+    const indice = view.abierta;
+    cerrarAnexo();
+    document.querySelector(`.day__pick[data-indice="${indice}"]`)?.focus();
+  });
 
   $("#btn-dump").addEventListener("click", pedirVolcado);
   $("#btn-pause").addEventListener("click", () => {
@@ -805,10 +1299,44 @@ function conectarControles() {
   $("#btn-stop-keep").addEventListener("click", () => llamar("detener", "conservar"));
   $("#btn-stop-del").addEventListener("click", confirmarBorrar);
   $("#space-continue").addEventListener("click", () => {
-    empezarVolcado($("#dest-name").value, $("#dest-path").value, indicesMarcados());
+    empezarVolcado($("#dest-name").value, $("#dest-path").value, indicesMarcados(),
+      clipsElegidos());
   });
   $("#space-cancel").addEventListener("click", () => {
     $("#sec-space").hidden = true;
+  });
+
+  $("#proxies-create").addEventListener("click", async () => {
+    const pendiente = view.volcadoPendiente;
+    if (!pendiente || view.pidiendo) return;
+    view.pidiendo = true;
+    $("#btn-dump").disabled = true;
+    $("#proxies-create").disabled = true;
+    $("#proxies-skip").disabled = true;
+    try {
+      const { nombre, ruta, indices, clips } = pendiente;
+      const respuesta = await llamar(
+        "preparar", nombre, ruta, indices, clips, true);
+      ocultarProxies();
+      if (respuesta.ok !== true) {
+        mostrarErrorEspacio(respuesta);
+        return;
+      }
+      view.proxiesACrear = Number(respuesta.a_crear) || 0;
+      empezarVolcado(nombre, ruta, indices, clips, true);
+    } finally {
+      view.pidiendo = false;
+      $("#proxies-create").disabled = false;
+      $("#proxies-skip").disabled = false;
+      pintarSeleccion();
+    }
+  });
+  $("#proxies-skip").addEventListener("click", () => {
+    const pendiente = view.volcadoPendiente;
+    if (!pendiente) return;
+    ocultarProxies();
+    empezarVolcado(pendiente.nombre, pendiente.ruta, pendiente.indices,
+      pendiente.clips, false);
   });
 }
 

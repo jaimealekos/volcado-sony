@@ -24,9 +24,11 @@ from pathlib import Path
 from typing import Callable
 from xml.etree import ElementTree as ET
 
+from . import proxies
+
 # ----------------------------- Configuracion ------------------------------ #
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 
 CHUNK = 8 * 1024 * 1024          # tamano de bloque de copia (8 MB)
 COPIAR_XML = True                # copiar tambien los sidecars XML de los brutos
@@ -153,17 +155,19 @@ def ruta_unidad(texto: str) -> Path:
 # ----------------------------- Escaneo de clips ---------------------------- #
 
 class Clip:
-    __slots__ = ("ruta", "tamano", "fecha", "fuente_fecha", "xml", "proxy")
+    __slots__ = ("ruta", "tamano", "fecha", "momento", "fuente_fecha", "xml", "proxy")
 
     def __init__(self, ruta: Path, avisar: Callable[[str], None]):
         self.ruta = ruta
         self.tamano = ruta.stat().st_size
         self.xml: Path | None = None
         self.proxy: Path | None = None
-        self.fecha, self.fuente_fecha = self._fecha(avisar)
+        self.momento, self.fuente_fecha = self._fecha(avisar)
+        self.fecha = self.momento.date()
 
-    def _fecha(self, avisar: Callable[[str], None]):
-        """Fecha de grabacion: primero el XML de la camara, si no, el sistema de archivos."""
+    def _fecha(self, avisar: Callable[[str], None]) -> tuple[datetime, str]:
+        """Momento de grabación (hora del reloj de la cámara): primero el XML
+        de la cámara, si no, el sistema de archivos."""
         xml = buscar_insensible(self.ruta.parent, self.ruta.stem + "M01.XML", avisar)
         if xml:
             self.xml = xml
@@ -173,14 +177,14 @@ class Clip:
                         v = el.get("value")
                         if v:
                             v = v.replace("Z", "+00:00")
-                            return datetime.fromisoformat(v).date(), "XML"
+                            return datetime.fromisoformat(v).replace(tzinfo=None), "XML"
             except (ET.ParseError, ValueError, OSError) as e:
                 avisar(f"XML ilegible ({xml.name}): {e}. "
                        "Se usa la fecha del sistema de archivos.")
             else:
                 avisar(f"El XML {xml.name} no trae una fecha de grabación válida. "
                        "Se usa la fecha del sistema de archivos.")
-        return datetime.fromtimestamp(self.ruta.stat().st_mtime).date(), "FS"
+        return datetime.fromtimestamp(self.ruta.stat().st_mtime), "FS"
 
 
 def buscar_insensible(carpeta: Path, nombre: str,
@@ -244,7 +248,7 @@ def miniatura(clip: Clip, avisar: Callable[[str], None]) -> bytes | None:
                 avisar(f"No se pudo leer la miniatura {jpg.name}: {e}")
                 return None
 
-    ffmpeg = shutil.which("ffmpeg")
+    ffmpeg = proxies.ffmpeg_ruta()
     if not ffmpeg:
         return None
     try:
@@ -338,16 +342,55 @@ def describir_jornada(j: Jornada, total: int) -> dict:
         "brutos": len(j.clips),
         "proxies": j.con_proxy,
         "necesario": espacio_necesario(j.clips),
+        "clips": [describir_clip(c) for c in j.clips],
+    }
+
+
+def describir_clip(c: Clip) -> dict:
+    """Datos de un clip para elegirlo suelto dentro de su jornada."""
+    return {
+        "nombre": c.ruta.name,
+        "hora": f"{c.momento:%H:%M:%S}",
+        "tamano": c.tamano,
+        "necesario": espacio_necesario([c]),
+        "proxy": c.proxy is not None,
     }
 
 
 # ------------------------------- Espacio ---------------------------------- #
 
-def espacio_necesario(seleccion: list[Clip]) -> int:
-    """Bytes que ocuparán los brutos más sus proxies."""
+def espacio_necesario(seleccion: list[Clip],
+                      medidas: dict[Path, proxies.Medidas] | None = None) -> int:
+    """Bytes que ocuparán los brutos más sus proxies.
+
+    `medidas` añade la estimación de los proxies que se van a crear.
+    """
     necesario = sum(c.tamano for c in seleccion)
     necesario += sum(c.proxy.stat().st_size for c in seleccion if c.proxy)
+    for c in sin_proxy(seleccion):
+        if medidas and c.ruta in medidas:
+            necesario += proxies.tamano_estimado(medidas[c.ruta])
     return necesario
+
+
+def sin_proxy(seleccion: list[Clip]) -> list[Clip]:
+    """Clips de la selección que no tienen proxy en la tarjeta."""
+    return [c for c in seleccion if c.proxy is None]
+
+
+def medir_sin_proxy(seleccion: list[Clip],
+                     avisar: Callable[[str], None]) -> dict[Path, proxies.Medidas]:
+    """Mide los brutos sin proxy; sin ffmpeg devuelve `{}`."""
+    ffmpeg = proxies.ffmpeg_ruta()
+    if not ffmpeg:
+        return {}
+    medidas: dict[Path, proxies.Medidas] = {}
+    for c in sin_proxy(seleccion):
+        try:
+            medidas[c.ruta] = proxies.medir(ffmpeg, c.ruta)
+        except proxies.ErrorProxy as e:
+            avisar(str(e))
+    return medidas
 
 
 def comprobar_espacio(base: Path, necesario: int) -> int:
@@ -396,6 +439,7 @@ class Progreso:
     visibles_total: int
     segundos: float              # tiempo activo, sin contar la pausa
     pausado: bool = False        # True mientras el volcado está en pausa
+    creando: bool = False        # True si el fichero en curso es un proxy que se crea
 
 
 class _PausaContada:
@@ -487,34 +531,50 @@ def nombre_proxy_destino(proxy: Path) -> str:
                   proxy.name, count=1, flags=re.IGNORECASE)
 
 
+def nombre_proxy_nuevo(clip: Clip) -> str:
+    """Nombre del proxy que se crea para un bruto: `C4382_Proxy.MP4`."""
+    return f"{clip.ruta.stem}{SUFIJO_PROXY_DESTINO}.MP4"
+
+
 def volcar(seleccion: list[Clip], destino: Path, avisar: Callable[[str], None],
            al_progresar: Callable[[Progreso], None],
            al_error: Callable[[str], None],
            cancelar: threading.Event,
-           pausa: threading.Event) -> tuple[list, list, float]:
+           pausa: threading.Event,
+           medidas: dict[Path, proxies.Medidas] | None = None) -> tuple[list, list, float]:
     """Copia cada bruto por lotes de jornada, seguido de su XML y su proxy.
 
-    Devuelve (resultados, errores, segundos activos). En pausa no lee ni escribe;
-    `Cancelado` lleva lo completado hasta ese momento."""
-    grupos: list[tuple[str, list[tuple[Path, Path, str]]]] = []
+    `medidas` (clave `clip.ruta`) es la orden de crear proxies para los clips
+    que no tienen. Devuelve (resultados, errores, segundos activos). En pausa no
+    lee ni escribe; `Cancelado` lleva lo completado hasta ese momento."""
+    grupos: list[tuple[str, list[tuple[Path, Path, str, int,
+                                        proxies.Medidas | None]]]] = []
     jornadas = agrupar_jornadas(seleccion)
     for j in jornadas:
         trabajos = []
         for c in j.clips:
-            trabajos.append((c.ruta, destino / c.ruta.name, "bruto"))
+            trabajos.append((c.ruta, destino / c.ruta.name, "bruto",
+                             c.ruta.stat().st_size, None))
             if COPIAR_XML and c.xml:
-                trabajos.append((c.xml, destino / CARPETA_XML / c.xml.name, "xml"))
+                trabajos.append((c.xml, destino / CARPETA_XML / c.xml.name, "xml",
+                                 c.xml.stat().st_size, None))
             if c.proxy:
                 trabajos.append((c.proxy,
                                  destino / CARPETA_PROXIES / nombre_proxy_destino(c.proxy),
-                                 "proxy"))
+                                 "proxy", c.proxy.stat().st_size, None))
+            elif medidas and c.ruta in medidas:
+                m = medidas[c.ruta]
+                trabajos.append((c.ruta,
+                                 destino / CARPETA_PROXIES / nombre_proxy_nuevo(c),
+                                 "proxy", proxies.tamano_estimado(m), m))
         grupos.append((f"LOTE {j.indice}/{len(jornadas)} · {j.fecha:%d/%m}", trabajos))
 
     todos = [t for _, trabajos in grupos for t in trabajos]
-    total_bytes = sum(t[0].stat().st_size for t in todos)
+    total_bytes = sum(t[3] for t in todos)
     visibles_total = sum(1 for t in todos if t[2] != "xml")
     hay_xml = any(t[2] == "xml" for t in todos)
     hay_proxy = any(t[2] == "proxy" for t in todos)
+    ffmpeg = proxies.ffmpeg_ruta() if any(t[4] is not None for t in todos) else None
 
     destino.mkdir(parents=True, exist_ok=True)
     if hay_xml:
@@ -528,6 +588,7 @@ def volcar(seleccion: list[Clip], destino: Path, avisar: Callable[[str], None],
     fichero_hecho = lote_hecho = total_hecho = 0
     visibles_hechos = 0
     fichero_nombre, fichero_tipo, fichero_total = "", "", 0
+    fichero_creando = False
     etiqueta_lote, lote_total = "", 0
 
     def segundos_activos() -> float:
@@ -548,18 +609,21 @@ def volcar(seleccion: list[Clip], destino: Path, avisar: Callable[[str], None],
             visibles_total=visibles_total,
             segundos=segundos_activos(),
             pausado=pausa.is_set(),
+            creando=fichero_creando,
         ))
 
     def cancelado(mensaje: str) -> Cancelado:
         return Cancelado(mensaje, resultados, errores, segundos_activos())
 
     for etiqueta_lote, trabajos in grupos:
-        lote_total = sum(t[0].stat().st_size for t in trabajos)
+        lote_total = sum(t[3] for t in trabajos)
         lote_hecho = 0
-        for src, dst, tipo in trabajos:
-            fichero_nombre, fichero_tipo = src.name, tipo
+        for src, dst, tipo, tamano, m in trabajos:
+            fichero_nombre = dst.name if m is not None else src.name
+            fichero_tipo = tipo
+            fichero_creando = m is not None
             fichero_hecho = 0
-            fichero_total = max(src.stat().st_size, 1)
+            fichero_total = max(tamano, 1)
             if pausa.is_set():
                 _esperar_si_pausa(pausa, cancelar, informar)
             else:
@@ -567,21 +631,52 @@ def volcar(seleccion: list[Clip], destino: Path, avisar: Callable[[str], None],
             if cancelar.is_set():
                 raise cancelado(f"Volcado cancelado antes de copiar {src.name}")
 
-            def al_bloque(n: int) -> None:
-                nonlocal fichero_hecho, lote_hecho, total_hecho
-                fichero_hecho += n
-                lote_hecho += n
-                total_hecho += n
-                informar()
+            if m is None:
+                def al_bloque(n: int) -> None:
+                    nonlocal fichero_hecho, lote_hecho, total_hecho
+                    fichero_hecho += n
+                    lote_hecho += n
+                    total_hecho += n
+                    informar()
 
-            try:
-                estado = copiar_archivo(src, dst, avisar, al_bloque, cancelar, pausa)
-                resultados.append((src, dst, tipo, estado))
-            except Cancelado as e:
-                raise cancelado(str(e)) from e
-            except ErrorCopia as e:
-                errores.append(str(e))
-                al_error(str(e))
+                try:
+                    estado = copiar_archivo(src, dst, avisar, al_bloque,
+                                            cancelar, pausa)
+                    resultados.append((src, dst, tipo, estado))
+                except Cancelado as e:
+                    raise cancelado(str(e)) from e
+                except ErrorCopia as e:
+                    errores.append(str(e))
+                    al_error(str(e))
+            else:
+                def al_avance(f: float) -> None:
+                    nonlocal fichero_hecho, lote_hecho, total_hecho
+                    nuevo = min(tamano, int(f * tamano))
+                    if nuevo > fichero_hecho:
+                        delta = nuevo - fichero_hecho
+                        fichero_hecho = nuevo
+                        lote_hecho += delta
+                        total_hecho += delta
+                    informar()
+
+                def al_pausa(_pausado: bool, segundos: float) -> None:
+                    pausa.pausado += segundos
+                    informar()
+
+                copia = destino / src.name
+                entrada = (copia if copia.exists()
+                           and copia.stat().st_size == src.stat().st_size
+                           else src)
+                try:
+                    estado = proxies.crear_proxy(
+                        ffmpeg, entrada, dst, m, al_avance, cancelar, pausa,
+                        al_pausa)
+                    resultados.append((src, dst, tipo, estado))
+                except proxies.ProxyCancelado as e:
+                    raise cancelado(str(e)) from e
+                except proxies.ErrorProxy as e:
+                    errores.append(str(e))
+                    al_error(str(e))
             if tipo != "xml":
                 visibles_hechos += 1
                 informar()
@@ -617,7 +712,7 @@ def borrar_copiados(resultados, destino: Path,
         avisar(texto)
 
     for _src, dst, _tipo, estado in resultados:
-        if estado != "copiado":
+        if estado not in ("copiado", "creado"):
             continue
         ruta = Path(dst)
         try:
@@ -641,19 +736,29 @@ def borrar_copiados(resultados, destino: Path,
 
 # --------------------------------- Resumen --------------------------------- #
 
+def _bytes(resultado) -> int:
+    """Bytes que cuenta un resultado: el proxy creado se mide en el destino."""
+    src, dst, _tipo, estado = resultado
+    return Path(dst if estado == "creado" else src).stat().st_size
+
+
 def resumen_final(resultados, errores, segundos, destino: Path) -> dict:
     brutos = [r for r in resultados if r[2] == "bruto"]
-    proxies = [r for r in resultados if r[2] == "proxy"]
+    proxies_res = [r for r in resultados if r[2] == "proxy"]
     xmls = [r for r in resultados if r[2] == "xml"]
     omitidos = [r for r in resultados if r[3] == "omitido"]
-    total_bytes = sum(r[0].stat().st_size for r in resultados)
-    copiados_bytes = sum(r[0].stat().st_size for r in resultados
-                         if r[3] in ("copiado", "reemplazado"))
+    creados = [r for r in proxies_res if r[3] == "creado"]
+    total_bytes = sum(_bytes(r) for r in resultados)
+    copiados_bytes = sum(_bytes(r) for r in resultados
+                         if r[3] in ("copiado", "reemplazado", "creado"))
     velocidad = copiados_bytes / segundos / 1e6 if segundos > 0 else 0
 
+    fila_proxies = f"{len(proxies_res)} → carpeta {CARPETA_PROXIES}{os.sep}"
+    if creados:
+        fila_proxies += f" ({len(creados)} creados)"
     filas = [
         ["Brutos", f"{len(brutos)} clips"],
-        ["Proxies", f"{len(proxies)} → carpeta {CARPETA_PROXIES}{os.sep}"],
+        ["Proxies", fila_proxies],
     ]
     if xmls:
         filas.append(["Metadatos", f"{len(xmls)} XML → carpeta {CARPETA_XML}{os.sep}"])
@@ -669,7 +774,7 @@ def resumen_final(resultados, errores, segundos, destino: Path) -> dict:
 
 def guardar_registro(resultados, errores, segundos, destino: Path) -> Path:
     """Escribe el registro del volcado en el destino y devuelve su ruta."""
-    total_bytes = sum(r[0].stat().st_size for r in resultados)
+    total_bytes = sum(_bytes(r) for r in resultados)
     log = destino / f"volcado_{datetime.now():%Y%m%d_%H%M%S}.txt"
     with open(log, "w", encoding="utf-8") as f:
         f.write(f"VolcadoSony — {datetime.now():%d/%m/%Y %H:%M:%S}\n")

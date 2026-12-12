@@ -14,13 +14,15 @@ import itertools
 import json
 import logging
 import os
+import subprocess
 import sys
 import threading
 from pathlib import Path
 
 import webview
 
-from . import nucleo
+from . import nucleo, proxies
+from . import premiere as prproj
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +35,8 @@ ALTO = 820
 TAMANO_MINIMO = (820, 600)
 FONDO = "#0C0C10"              # --bg de la vista: sin destello blanco al abrir
 VISTA = "index.html"
+ICONO = "VolcadoSony.ico"
+APP_ID = "VolcadoSony.VolcadoSony.2"
 
 
 # ------------------------------- Utilería --------------------------------- #
@@ -43,6 +47,35 @@ def ruta_vista() -> Path:
     if congelado:
         return Path(congelado) / "volcadosony" / "ui" / VISTA
     return Path(__file__).resolve().parent / "ui" / VISTA
+
+
+def ruta_icono() -> Path:
+    """`recursos/VolcadoSony.ico`: en `sys._MEIPASS` dentro del exe, en la raíz
+    del repositorio si no."""
+    congelado = getattr(sys, "_MEIPASS", None)
+    base = Path(congelado) if congelado else Path(__file__).resolve().parent.parent
+    return base / "recursos" / ICONO
+
+
+def abrir_con_sistema(ruta: Path) -> None:
+    """Abre `ruta` con el programa asociado del sistema (Premiere en Windows
+    y macOS)."""
+    if os.name == "nt":
+        os.startfile(str(ruta))
+    else:
+        subprocess.Popen(["open", str(ruta)])
+
+
+def _identidad_windows() -> None:
+    """Identidad propia en la barra de tareas: con ella Windows muestra el icono
+    de la ventana y no agrupa VolcadoSony con otros programas de Python."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
+    except (OSError, AttributeError) as e:
+        log.warning("No se pudo fijar la identidad de la barra de tareas: %s", e)
 
 
 class _VentanaDiferida:
@@ -141,12 +174,17 @@ class Api:
 
         self._jornadas: list[nucleo.Jornada] = []
         self._escaneo = 0  # sube con cada escaneo; las miniaturas de uno viejo se descartan
+        self._miniaturas_pedidas: set[tuple[int, int]] = set()  # (escaneo, jornada)
         self._cancelar = threading.Event()
         self._pausa = threading.Event()
         self._modo_detener: str | None = None
+        self._medidas: dict[Path, proxies.Medidas] = {}
         self._lock_volcado = threading.Lock()
         self._hilo_volcado: threading.Thread | None = None
         self._volcado_iniciado = False
+        self._premiere_destino: Path | None = None
+        self._premiere_brutos: list[Path] = []
+        self._premiere_proyecto: Path | None = None
 
     # ----------------------------- Eventos --------------------------------- #
 
@@ -205,6 +243,28 @@ class Api:
                 "datos": datos_url,
             })
 
+    def _emitir_miniaturas_clips(self, jornada: nucleo.Jornada,
+                                 escaneo: int) -> None:
+        """Emite la miniatura de cada clip de la jornada, en orden."""
+        try:
+            for posicion, clip in enumerate(jornada.clips):
+                if escaneo != self._escaneo:
+                    return
+                datos = nucleo.miniatura(clip, self._avisar)
+                self._emisor.emitir({
+                    "type": "miniatura_clip",
+                    "indice": jornada.indice,
+                    "posicion": posicion,
+                    "datos": ("data:image/jpeg;base64,"
+                              + base64.b64encode(datos).decode("ascii")
+                              if datos else None),
+                })
+        except Exception as e:
+            log.exception("Fallaron las miniaturas de la jornada %s",
+                          jornada.indice)
+            self._avisar(f"No se pudieron sacar las miniaturas del lote "
+                         f"{jornada.indice}: {e}")
+
     def _detectar(self) -> None:
         try:
             tarjetas = nucleo.detectar_tarjetas(self._avisar)
@@ -256,6 +316,22 @@ class Api:
         self._emisor.emitir({"type": "buscando"})
         threading.Thread(target=self._detectar, daemon=True).start()
 
+    def miniaturas_jornada(self, indice: int) -> bool:
+        """Saca en un hilo la miniatura de cada clip de la jornada `indice`
+        (para elegir clips sueltos). Una vez por jornada y escaneo."""
+        indice = int(indice)
+        jornada = next((j for j in self._jornadas if j.indice == indice), None)
+        if jornada is None:
+            self._error(f"No existe el lote {indice} en la tarjeta escaneada.")
+            return False
+        with self._lock_volcado:
+            if (self._escaneo, indice) in self._miniaturas_pedidas:
+                return True
+            self._miniaturas_pedidas.add((self._escaneo, indice))
+        threading.Thread(target=self._emitir_miniaturas_clips,
+                         args=(jornada, self._escaneo), daemon=True).start()
+        return True
+
     def examinar(self, ruta_actual: str) -> str:
         inicial = ruta_actual.strip() if ruta_actual else ""
         inicial = inicial or str(nucleo.escritorio(self._avisar))
@@ -277,17 +353,31 @@ class Api:
             "valido": bool(saneado),
         }
 
-    def preparar(self, nombre: str, ruta: str, indices: list[int]) -> dict:
-        """Comprueba el espacio de las jornadas marcadas antes de volcar."""
+    def preparar(self, nombre: str, ruta: str, indices: list[int],
+                 clips: dict | None = None, crear_proxies: bool = False) -> dict:
+        """Comprueba el espacio de lo elegido antes de volcar.
+
+        Sin `crear_proxies` solo informa de los brutos sin proxy; con él los
+        mide y suma su estimación al espacio necesario."""
         base = Path(ruta) if ruta and ruta.strip() else nucleo.escritorio(self._avisar)
-        necesario = nucleo.espacio_necesario(self._seleccion(indices))
+        seleccion = self._seleccion(indices, clips)
+        if crear_proxies:
+            self._medidas = nucleo.medir_sin_proxy(seleccion, self._avisar)
+            necesario = nucleo.espacio_necesario(seleccion, self._medidas)
+            extra: dict = {"a_crear": len(self._medidas)}
+        else:
+            necesario = nucleo.espacio_necesario(seleccion)
+            extra = {
+                "sin_proxy": [c.ruta.name for c in nucleo.sin_proxy(seleccion)],
+                "puede_crear": proxies.ffmpeg_ruta() is not None,
+            }
         try:
             libre = nucleo.comprobar_espacio(base, necesario)
         except OSError as e:
             self._avisar(
                 f"No se pudo comprobar el espacio libre en "
                 f"{base.resolve().anchor}: se continúa sin comprobarlo ({e})")
-            return {"ok": True}
+            return {"ok": True, **extra}
         if not nucleo.hay_espacio(libre, necesario):
             return {
                 "ok": False,
@@ -295,18 +385,27 @@ class Api:
                     f"Espacio insuficiente: se necesitan {nucleo.gb(necesario)} "
                     f"y solo hay {nucleo.gb(libre)} libres en "
                     f"{base.resolve().anchor}"),
+                **extra,
             }
-        return {"ok": True}
+        return {"ok": True, **extra}
 
-    def volcar(self, nombre: str, ruta: str, indices: list[int]) -> None:
-        """Copia las jornadas marcadas en un hilo; una sola vez por sesión."""
+    def volcar(self, nombre: str, ruta: str, indices: list[int],
+               clips: dict | None = None, crear_proxies: bool = False,
+               premiere_auto: bool = False) -> None:
+        """Copia lo elegido en un hilo; una sola vez por sesión.
+
+        `indices`: jornadas marcadas. `clips`: para las jornadas elegidas clip
+        a clip, {"indice": [posiciones dentro de la jornada]}. `crear_proxies`
+        añade la creación de los proxies medidos en `preparar`. Con
+        `premiere_auto`, al terminar se crea el proyecto de Premiere en el
+        destino, sin abrirlo ni ofrecer el botón manual."""
         saneado = nucleo.sanear_nombre(nombre)
         if not saneado:
             self._error("El nombre de la carpeta Destino no puede estar vacío.")
             return
-        seleccion = self._seleccion(indices)
+        seleccion = self._seleccion(indices, clips)
         if not seleccion:
-            self._error("No hay ninguna jornada seleccionada para volcar.")
+            self._error("No hay ningún clip seleccionado para volcar.")
             return
         with self._lock_volcado:
             if self._volcado_iniciado:
@@ -318,8 +417,11 @@ class Api:
         self._cancelar.clear()
         self._pausa.clear()
         self._modo_detener = None
+        medidas = self._medidas if crear_proxies else None
         self._hilo_volcado = threading.Thread(
-            target=self._copiar, args=(seleccion, destino), daemon=True)
+            target=self._copiar, args=(seleccion, destino, medidas,
+                                       premiere_auto),
+            daemon=True)
         self._hilo_volcado.start()
 
     def reiniciar(self) -> bool:
@@ -337,8 +439,82 @@ class Api:
         self._pausa.clear()
         self._modo_detener = None
         self._jornadas = []
+        self._medidas = {}
+        self._premiere_destino = None
+        self._premiere_brutos = []
+        self._premiere_proyecto = None
         self._escaneo += 1
         return True
+
+    def premiere_abrir(self) -> dict:
+        """Crea el proyecto de Premiere del último volcado y lo abre.
+
+        Bloquea lo que tarde en crearse el fichero (menos de un segundo). Si
+        una llamada anterior ya lo creó, solo vuelve a abrirlo."""
+        if self._premiere_destino is None:
+            return {
+                "ok": False,
+                "texto": "No hay ningún volcado terminado para crear el "
+                         "proyecto de Premiere.",
+            }
+        creado = self._crear_premiere()
+        if not creado["ok"]:
+            return creado
+        ruta = self._premiere_proyecto
+        try:
+            abrir_con_sistema(ruta)
+        except OSError as e:
+            return {
+                "ok": False,
+                "texto": f"Proyecto de Premiere creado en {ruta}, pero no se "
+                         f"pudo abrir: {e}. Ábrelo a mano.",
+            }
+        return {
+            "ok": True,
+            "texto": f"Proyecto de Premiere creado y abierto: {ruta}",
+        }
+
+    def _generar_premiere(self) -> dict:
+        """Crea el proyecto al terminar el volcado, sin abrirlo.
+
+        La opción automática está marcada por defecto en la vista: devuelve
+        `{"ok", "texto"}` para que el resultado diga si se creó o por qué no."""
+        if not self._premiere_brutos:
+            return {
+                "ok": False,
+                "texto": "No se generó el proyecto de Premiere: no se copió "
+                         "ningún bruto.",
+            }
+        if not prproj.PLANTILLA.is_file():
+            return {
+                "ok": False,
+                "texto": "No se generó el proyecto de Premiere: no existe la "
+                         f"plantilla {prproj.PLANTILLA}.",
+            }
+        return self._crear_premiere()
+
+    def _crear_premiere(self) -> dict:
+        """Crea una sola vez el proyecto del último volcado; no lo abre."""
+        if self._premiere_proyecto is not None:
+            return {
+                "ok": True,
+                "texto": ("Proyecto de Premiere creado: "
+                          f"{self._premiere_proyecto}"),
+            }
+        try:
+            self._premiere_proyecto = prproj.proyecto_de_volcado(
+                self._premiere_destino, self._premiere_brutos, self._avisar)
+        except Exception as e:
+            log.exception("No se pudo crear el proyecto de Premiere en %s",
+                          self._premiere_destino)
+            return {
+                "ok": False,
+                "texto": f"No se pudo crear el proyecto de Premiere: {e}",
+            }
+        return {
+            "ok": True,
+            "texto": f"Proyecto de Premiere creado: {self._premiere_proyecto}",
+        }
 
     def pausar(self) -> None:
         """Pone en pausa el volcado en curso."""
@@ -387,9 +563,22 @@ class Api:
 
     # ----------------------------- Volcado --------------------------------- #
 
-    def _seleccion(self, indices: list[int]) -> list[nucleo.Clip]:
+    def _seleccion(self, indices: list[int],
+                   clips: dict | None = None) -> list[nucleo.Clip]:
+        """Clips de las jornadas marcadas. `clips` ({"indice": [posiciones]})
+        limita una jornada a los clips elegidos uno a uno; sin entrada, entera."""
         marcadas = {int(i) for i in indices}
-        return [c for j in self._jornadas if j.indice in marcadas for c in j.clips]
+        elegidos = {int(k): {int(p) for p in v} for k, v in (clips or {}).items()}
+        seleccion = []
+        for j in self._jornadas:
+            if j.indice not in marcadas:
+                continue
+            if j.indice in elegidos:
+                seleccion.extend(c for p, c in enumerate(j.clips)
+                                 if p in elegidos[j.indice])
+            else:
+                seleccion.extend(j.clips)
+        return seleccion
 
     def _progreso(self, progreso: nucleo.Progreso) -> None:
         velocidad = (progreso.total_hecho / progreso.segundos
@@ -406,12 +595,14 @@ class Api:
     def _error(self, texto: str) -> None:
         self._emisor.emitir({"type": "error", "texto": texto})
 
-    def _copiar(self, seleccion: list[nucleo.Clip], destino: Path) -> None:
+    def _copiar(self, seleccion: list[nucleo.Clip], destino: Path,
+                medidas: dict[Path, proxies.Medidas] | None = None,
+                premiere_auto: bool = False) -> None:
         try:
             try:
                 resultados, errores, segundos = nucleo.volcar(
                     seleccion, destino, self._avisar, self._progreso,
-                    self._error, self._cancelar, self._pausa)
+                    self._error, self._cancelar, self._pausa, medidas)
             except nucleo.Cancelado as e:
                 self._detener_volcado(e, destino)
                 return
@@ -419,6 +610,14 @@ class Api:
             self._modo_detener = None
             self._pausa.clear()
             resumen = nucleo.resumen_final(resultados, errores, segundos, destino)
+            self._premiere_destino = destino
+            self._premiere_brutos = [
+                r[1] for r in resultados
+                if r[2] == "bruto"
+                and r[3] in ("copiado", "omitido", "reemplazado")]
+            disponible = (bool(self._premiere_brutos)
+                          and prproj.PLANTILLA.is_file())
+            auto = self._generar_premiere() if premiere_auto else None
             self._emisor.emitir({
                 "type": "fin",
                 "ok": resumen["ok"],
@@ -426,13 +625,16 @@ class Api:
                 "errores": errores,
                 "registro": self._guardar_registro(
                     resultados, errores, segundos, destino),
+                "premiere": disponible and not premiere_auto,
+                "premiere_auto": auto,
             })
         except Exception as e:
             log.exception("Falló el volcado en %s", destino)
             texto = f"No se pudo volcar en {destino}: {e}"
             self._error(texto)
             self._emisor.emitir({"type": "fin", "ok": False, "filas": [],
-                                 "errores": [texto], "registro": texto})
+                                 "errores": [texto], "registro": texto,
+                                 "premiere": False})
 
     def _detener_volcado(self, e: nucleo.Cancelado, destino: Path) -> None:
         """Convierte la cancelación en `cancelado` o `detenido` según el modo."""
@@ -444,7 +646,7 @@ class Api:
             return
         if modo == "conservar":
             copiados = sum(1 for r in e.resultados
-                           if r[3] in ("copiado", "reemplazado"))
+                           if r[3] in ("copiado", "reemplazado", "creado"))
             self._emisor.emitir({
                 "type": "detenido",
                 "modo": "conservar",
@@ -507,5 +709,7 @@ def run(ruta_argumento: str | None) -> int:
     )
     ventana.real = real
     real.events.closing += api._al_cerrar
-    webview.start()
+    _identidad_windows()
+    icono = ruta_icono()
+    webview.start(icon=str(icono) if icono.is_file() else None)
     return 0

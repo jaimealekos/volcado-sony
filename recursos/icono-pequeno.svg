@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <!-- VolcadoSony · icono pequeño (16, 20, 24 y 32 px): la misma tarjeta con
+       trazos más gruesos, sin sombra ni halo y con menos contactos. -->
+  <defs>
+    <linearGradient id="canto" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#F5B4FF"/>
+      <stop offset="0.45" stop-color="#E879F9"/>
+      <stop offset="1" stop-color="#67E8F9"/>
+    </linearGradient>
+    <linearGradient id="flecha" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F5B4FF"/>
+      <stop offset="1" stop-color="#67E8F9"/>
+    </linearGradient>
+  </defs>
+  <path d="M48 8 H176 L232 64 V228 a20 20 0 0 1 -20 20 H48 a20 20 0 0 1 -20 -20 V28 a20 20 0 0 1 20 -20 Z"
+        fill="url(#canto)"/>
+  <path d="M52 32 H166 L208 74 V216 a8 8 0 0 1 -8 8 H60 a8 8 0 0 1 -8 -8 Z" fill="#14141C"/>
+  <path d="M100 64 H156 V136 H196 L128 210 L60 136 H100 Z" fill="url(#flecha)"/>
+</svg>

@@ -14,7 +14,10 @@ def run(ruta_argumento: str | None) -> int
 Crea la ventana (`title="VolcadoSony"`, 1000×820, mínimo 820×600,
 `background_color` = `--bg`), carga `ui/index.html` (ruta resuelta con
 `sys._MEIPASS` si está congelado; si no, junto al módulo), expone `Api` con
-`js_api` y llama a `webview.start()`. Variable de entorno `VOLCADO_VENTANA_OCULTA`:
+`js_api` y llama a `webview.start(icon=recursos/VolcadoSony.ico)` (`ruta_icono`,
+también desde `sys._MEIPASS`). En Windows fija antes un AppUserModelID propio
+para que la barra de tareas muestre el icono y no agrupe con Python.
+Variable de entorno `VOLCADO_VENTANA_OCULTA`:
 con valor, `hidden=True` (solo pruebas). Devuelve 0.
 
 ### Eventos Python → vista
@@ -31,6 +34,7 @@ lista de eventos. De varios `progreso` seguidos solo queda el último. Tipos:
 | `escaneando` | `ruta` | empieza el escaneo |
 | `tarjeta` | `ruta`, `resumen` (dict de `nucleo.resumen_tarjeta`), `jornadas` (lista de `describir_jornada`), `escritorio` (str), `vacia` (bool) | escaneo hecho |
 | `miniatura` | `indice`, `cual` (`"primero"` \| `"ultimo"`), `nombre`, `datos` (data URL JPEG o `null`) | tras `tarjeta`, una por el primer y el último clip de cada jornada (jornada de un clip: solo `primero`) |
+| `miniatura_clip` | `indice`, `posicion` (dentro de la jornada), `datos` (data URL JPEG o `null`) | tras `miniaturas_jornada`, una por clip y en orden |
 | `aviso` | `texto` | cualquier `avisar` del núcleo |
 | `progreso` | campos de `nucleo.Progreso` (incluye `pausado`) + `velocidad` (B/s del total copiado) y `eta` (s o null) | durante el volcado |
 | `error` | `texto` | error de copia o de los controles |
@@ -50,6 +54,14 @@ lista de eventos. De varios `progreso` seguidos solo queda el último. Tipos:
   directorio inicial = `ruta_actual` o Escritorio); devuelve la ruta o `""`.
 - `revisar_destino(nombre, ruta)` → `{"destino": str, "existe": bool, "valido": bool}`
   con `sanear_nombre`; ruta vacía = Escritorio. Nombre vacío → `valido=False`.
+- `miniaturas_jornada(indice)` → saca en un hilo la miniatura de cada clip de
+  la jornada (eventos `miniatura_clip`); una vez por jornada y escaneo (repetir
+  devuelve `True` sin volver a sacarlas). Jornada inexistente: `error` y `False`.
+  La vista lo llama al abrir el anexo «Elegir clips».
+- Selección por clips: `preparar` y `volcar` aceptan un último argumento
+  opcional `clips = {"indice": [posiciones]}` para las jornadas elegidas a
+  medias; una jornada de `indices` sin entrada en `clips` va entera. La vista
+  solo manda en `indices` las jornadas con algún clip elegido.
 - `preparar(nombre, ruta, indices)` → comprueba espacio de las jornadas marcadas:
   `{"ok": True}` o `{"ok": False, "mensaje": "Espacio insuficiente: se necesitan X y
   solo hay Y libres en Z"}`; si no se pudo comprobar, emite `aviso` (texto de la v1)

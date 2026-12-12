@@ -1,5 +1,6 @@
 # Ejecución
 pywebview==6.2.1
+imageio-ffmpeg==0.6.0
 
 # Solo para compilar el .exe
 # pyinstaller>=6.0

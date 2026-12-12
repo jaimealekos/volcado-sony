@@ -28,7 +28,11 @@ Everything happens in the same window, top to bottom:
    *Examinar* button to browse).
 4. **Shooting days** (recording date) are listed with checkboxes, all ticked
    at start, with a thumbnail of the first and last clip (enlarged on hover):
-   untick the ones you don't want and press *Volcar*. If there is
+   untick the ones you don't want and press *Volcar*. To dump only part of a
+   day, *Elegir clips* unfolds a grid with thumbnails of all its clips (name,
+   time and size) right below it: click toggles, Shift+click selects a run,
+   *Todos* / *Ninguno* / *Invertir* act on the whole day and hovering enlarges
+   the thumbnail. A partly selected day shows `[-]` and "n/m clips". If there is
    not enough free space it warns you and lets you continue or cancel.
 5. Copies the camera originals batch by batch in chronological order; each
    original is followed by its camera metadata XML sidecar (into the `_xml\`
@@ -40,6 +44,15 @@ Everything happens in the same window, top to bottom:
 6. Writes a `volcado_YYYYMMDD_HHMMSS.txt` log in the destination with the
    details of every file. When finished or stopped, *Salir* quits and
    *Reiniciar* looks for the card again for another dump.
+7. If a Premiere template is configured (a `plantilla_premiere.txt` file next to
+   the `.exe` with the path of your `.prproj`, or the `VOLCADO_PLANTILLA_PREMIERE`
+   environment variable), the dump creates `<destination name>.prproj` in the
+   destination when it finishes, with the originals in the `BRUTOS` bin and
+   back to back in the `4K 00` sequence. The option is ticked by default and is
+   changed (together with the Premiere version) in the panel opened by the nut
+   at the end of the status line. If unticked, a *Crear proyecto de Premiere y
+   abrirlo* button appears at the end instead; pressing it again only reopens
+   the same project.
 
 ![Enlarged shooting-day thumbnail](docs/captura-miniatura.jpg)
 
@@ -134,6 +147,11 @@ Constants at the top of `volcadosony/nucleo.py`:
 | `CARPETA_PROXIES` | `"Proxies"` | Name of the proxies subfolder |
 | `SUFIJO_PROXY_DESTINO` | `"_Proxy"` | Suffix used when renaming proxies |
 | `CHUNK` | 8 MB | Copy block size |
+
+**Premiere template**: the program looks for `plantilla_premiere.txt` next to
+the `.exe` (one line with the path of the `.prproj`); the
+`VOLCADO_PLANTILLA_PREMIERE` environment variable also works. Without a
+configured template, the Premiere option and the manual button do not appear.
 
 ## License
 

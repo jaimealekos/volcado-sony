@@ -5,7 +5,7 @@ trasladan tal cual (mismo comportamiento y mismos textos de aviso): constantes d
 configuración, `gb`, `plural`, `fecha_bonita`, `sanear_nombre`, `Clip`,
 `buscar_insensible`, `escanear`, `miniatura`, `copiar_archivo` (reescrita sin
 `Progress`), `nombre_proxy_destino`, `volcar` y el registro de `resumen_final`.
-`VERSION = "2.0.0"`. Constantes de miniaturas: `CARPETA_MINIATURAS = "THMBNL"`,
+`VERSION = "2.0.1"`. Constantes de miniaturas: `CARPETA_MINIATURAS = "THMBNL"`,
 `SUFIJO_MINIATURA = "T01.JPG"` y `TIMEOUT_FFMPEG_S = 20`. Pausa:
 `ESPERA_PAUSA_S = 0.1` (tramo de espera).
 
@@ -79,8 +79,16 @@ def describir_jornada(j: Jornada, total: int) -> dict
 GB · 5 proxies", "nombres": [hasta 6 nombres], "mas": nº restantes, "primero":
 nombre del primer clip, "ultimo": nombre del último (iguales si solo hay uno),
 "peso": bytes de los brutos, "brutos": nº de clips, "proxies": nº con proxy,
-"necesario": bytes de brutos más proxies}`. Mismos plurales que `elegir_lotes` de
-la v1.
+"necesario": bytes de brutos más proxies, "clips": [describir_clip de cada clip,
+en orden]}`. Mismos plurales que `elegir_lotes` de la v1.
+
+```python
+def describir_clip(c: Clip) -> dict
+```
+`{"nombre", "hora": "HH:MM:SS" de `Clip.momento`, "tamano": bytes del bruto,
+"necesario": bruto + proxy, "proxy": bool}`. Sirve para elegir clips sueltos.
+`Clip.momento` es el `datetime` de grabación (hora de reloj de la cámara, del
+XML sin zona horaria; si no, mtime); `Clip.fecha` es `momento.date()`.
 
 ```python
 def espacio_necesario(seleccion) -> int     # brutos + proxies, como v1

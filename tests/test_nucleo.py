@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from volcadosony import nucleo
+from volcadosony import nucleo, proxies
 
 
 # ------------------------------- Utilidades ------------------------------- #
@@ -525,7 +525,7 @@ def test_miniatura_sin_thmbnl_y_sin_ffmpeg_da_none(tmp_path, monkeypatch):
     origen = tarjeta_falsa(tmp_path)
     crear_bruto(origen, "C0001.MP4", 10, mtime=ts(2024, 11, 5))
     clips, _ = nucleo.escanear(origen, lambda _: None)
-    monkeypatch.setattr(nucleo.shutil, "which", lambda _: None)
+    monkeypatch.setattr(proxies, "ffmpeg_ruta", lambda: None)
 
     avisos = []
     assert nucleo.miniatura(clips[0], avisos.append) is None
@@ -536,7 +536,7 @@ def test_miniatura_sin_thmbnl_extrae_un_fotograma_con_ffmpeg(tmp_path, monkeypat
     origen = tarjeta_falsa(tmp_path)
     bruto = crear_bruto(origen, "C0001.MP4", 10, mtime=ts(2024, 11, 5))
     clips, _ = nucleo.escanear(origen, lambda _: None)
-    monkeypatch.setattr(nucleo.shutil, "which", lambda _: "ffmpeg")
+    monkeypatch.setattr(proxies, "ffmpeg_ruta", lambda: "ffmpeg")
 
     class Proceso:
         returncode = 0
@@ -564,7 +564,7 @@ def test_miniatura_con_ffmpeg_que_falla_da_none_y_avisa(tmp_path, monkeypatch):
     origen = tarjeta_falsa(tmp_path)
     crear_bruto(origen, "C0001.MP4", 10, mtime=ts(2024, 11, 5))
     clips, _ = nucleo.escanear(origen, lambda _: None)
-    monkeypatch.setattr(nucleo.shutil, "which", lambda _: "ffmpeg")
+    monkeypatch.setattr(proxies, "ffmpeg_ruta", lambda: "ffmpeg")
 
     class Proceso:
         returncode = 1
@@ -653,3 +653,107 @@ def test_resumen_tarjeta_textos(tmp_path):
     assert resumen["huerfanos"] == "1 proxy sin bruto asociado (no se copiará)"
     assert resumen["jornadas"] == ("2  (martes 5 de noviembre de 2024 → "
                                    "miércoles 6 de noviembre de 2024)")
+
+
+# ----------------------- Creación de proxies en el volcado ----------------- #
+
+def test_volcar_crea_el_proxy_tras_el_bruto_y_el_xml(tmp_path, monkeypatch):
+    origen = tarjeta_falsa(tmp_path)
+    crear_bruto(origen, "C0002.MP4", 60, mtime=ts(2024, 11, 5))
+    crear_xml(origen, "C0002M01.XML", "2024-11-05T09:00:00Z")
+    clips, _ = nucleo.escanear(origen, lambda _: None)
+    clip = clips[0]
+    assert clip.proxy is None
+
+    medidas = {clip.ruta: proxies.Medidas(100.0, 1.0, "10:00:00:00")}
+    estimado = proxies.tamano_estimado(medidas[clip.ruta])
+    llamadas = []
+
+    def crear_falso(ffmpeg, src, dst, m, al_avance, cancelar, pausa, al_pausa):
+        llamadas.append((src, dst, m))
+        dst.write_bytes(b"\0" * 10)
+        al_avance(0.5)
+        al_avance(1.0)
+        return "creado"
+
+    monkeypatch.setattr(proxies, "crear_proxy", crear_falso)
+
+    destino = tmp_path / "destino"
+    progresos = []
+    resultados, errs, _ = nucleo.volcar(
+        clips, destino, lambda _: None, progresos.append, lambda _: None,
+        threading.Event(), threading.Event(), medidas)
+
+    assert errs == []
+    assert [(r[0], r[1], r[2], r[3]) for r in resultados] == [
+        (clip.ruta, destino / "C0002.MP4", "bruto", "copiado"),
+        (clip.xml, destino / "_xml" / "C0002M01.XML", "xml", "copiado"),
+        (clip.ruta, destino / "Proxies" / "C0002_Proxy.MP4", "proxy", "creado"),
+    ]
+    # La entrada de ffmpeg es el bruto ya copiado, no el de la tarjeta.
+    assert llamadas[0][0] == destino / "C0002.MP4"
+    assert llamadas[0][1] == destino / "Proxies" / "C0002_Proxy.MP4"
+
+    total = 60 + clip.xml.stat().st_size + estimado
+    assert progresos[-1].total_total == total
+    assert progresos[-1].total_hecho == total
+    assert progresos[-1].visibles_total == 2
+    assert progresos[-1].visibles_hechos == 2
+    # Solo el proxy que se crea va marcado como creación, no el bruto ni el XML.
+    assert {p.fichero for p in progresos if p.creando} == {"C0002_Proxy.MP4"}
+    assert all(not p.creando for p in progresos if p.tipo != "proxy")
+
+
+def test_volcar_sin_medidas_no_crea_proxies(tmp_path, monkeypatch):
+    origen = tarjeta_falsa(tmp_path)
+    crear_bruto(origen, "C0002.MP4", 60, mtime=ts(2024, 11, 5))
+    clips, _ = nucleo.escanear(origen, lambda _: None)
+
+    monkeypatch.setattr(
+        proxies, "crear_proxy",
+        lambda *a, **k: pytest.fail("no debe crear proxies sin medidas"))
+
+    destino = tmp_path / "destino"
+    resultados, errs, _ = nucleo.volcar(
+        clips, destino, lambda _: None, lambda _: None, lambda _: None,
+        threading.Event(), threading.Event())
+
+    assert errs == []
+    assert [r[2] for r in resultados] == ["bruto"]
+    assert not (destino / "Proxies").exists()
+
+
+def test_borrar_copiados_borra_tambien_los_creados(tmp_path):
+    destino = tmp_path / "destino"
+    (destino / "Proxies").mkdir(parents=True)
+    creado = destino / "Proxies" / "C0001_Proxy.MP4"
+    creado.write_bytes(b"proxy")
+
+    borrados, errores = nucleo.borrar_copiados(
+        [(tmp_path / "origen", creado, "proxy", "creado")],
+        destino, lambda _: None)
+
+    assert borrados == 1
+    assert errores == []
+    assert not creado.exists()
+    assert not (destino / "Proxies").exists()
+
+
+def test_resumen_final_cuenta_los_proxies_creados(tmp_path):
+    src = tmp_path / "C0001.MP4"
+    src.write_bytes(b"\0" * 1_000_000)
+    destino = tmp_path / "destino"
+    creado = destino / "Proxies" / "C0001_Proxy.MP4"
+    creado.parent.mkdir(parents=True)
+    creado.write_bytes(b"\0" * 500_000)
+
+    resumen = nucleo.resumen_final(
+        [(src, destino / "C0001.MP4", "bruto", "copiado"),
+         (src, creado, "proxy", "creado")],
+        [], 1.0, destino)
+
+    filas = dict(resumen["filas"])
+    assert filas["Proxies"] == (
+        f"1 → carpeta {nucleo.CARPETA_PROXIES}{os.sep} (1 creados)")
+    assert filas["Volumen"] == nucleo.gb(1_500_000)
+    assert filas["Velocidad media"] == f"{1_500_000 / 1e6:.0f} MB/s"

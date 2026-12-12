@@ -1,14 +1,22 @@
 # -*- mode: python ; coding: utf-8 -*-
 
+from PyInstaller.utils.hooks import collect_data_files
+
+
+datas = [('volcadosony/ui', 'volcadosony/ui'),
+         ('volcadosony/premiere_molde.xml', 'volcadosony'),
+         ('recursos/VolcadoSony.ico', 'recursos')]
+datas += collect_data_files('imageio_ffmpeg', subdir='binaries')
 
 a = Analysis(
     ['volcado_sony.py'],
     pathex=[],
     binaries=[],
-    datas=[('volcadosony/ui', 'volcadosony/ui')],
+    datas=datas,
     hiddenimports=[
         'webview.platforms.edgechromium',
         'webview.platforms.winforms',
+        'imageio_ffmpeg',
     ],
     hookspath=[],
     hooksconfig={},
@@ -38,4 +46,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
+    icon='recursos/VolcadoSony.ico',
 )

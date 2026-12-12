@@ -13,11 +13,20 @@
     <header class="banner">
       <p class="banner__title">VOLCADO SONY</p>
       <p class="banner__sub">Volcado de brutos y proxies de tarjeta SD al disco duro</p>
-      <span class="banner__version">v2.0.0</span>
+      <span class="banner__version">v2.0.1</span>
     </header>
 
     <section class="section" id="sec-card" aria-live="polite">
-      <p class="status" id="card-status" hidden></p>
+      <p class="status" id="card-status" hidden>
+        <button class="btn btn--icon status__options" id="options-open" type="button"
+          aria-label="Opciones" title="Opciones" aria-haspopup="dialog"
+          aria-controls="options-modal" aria-expanded="false">
+          <svg class="nut" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M7.5 3.5H16.5L21 12L16.5 20.5H7.5L3 12Z" />
+            <circle cx="12" cy="12" r="4.2" />
+          </svg>
+        </button>
+      </p>
       <div class="cards" id="card-list" hidden></div>
       <div class="row row--manual" id="card-manual" hidden>
         <label class="row__label" for="card-input">▸ Unidad de la tarjeta</label>
@@ -69,6 +78,15 @@
       </div>
     </section>
 
+    <section class="section" id="sec-proxies" hidden>
+      <p class="status status--warn" id="proxies-text"></p>
+      <ul class="proxies-list" id="proxies-list"></ul>
+      <div class="actions actions--right">
+        <button class="btn btn--primary" id="proxies-create" type="button">Crear proxies y volcar</button>
+        <button class="btn" id="proxies-skip" type="button">Volcar sin crearlos</button>
+      </div>
+    </section>
+
     <section class="section" id="sec-progress" hidden>
       <div class="rule" id="progress-rule"></div>
       <div class="bars">
@@ -82,6 +100,7 @@
             <span class="dim" id="pr-file-sep">•</span>
             <span id="pr-file-time"></span>
             <span id="pr-file-eta"></span>
+            <span class="bar-note" id="pr-file-note" hidden>· creando proxy (no está en la tarjeta)</span>
           </span>
         </div>
         <div class="bar-row">
@@ -126,6 +145,30 @@
   <div class="zoom" id="zoom" hidden>
     <img class="zoom__img" id="zoom-img" alt="">
     <p class="zoom__foot" id="zoom-foot"></p>
+  </div>
+  <div class="modal" id="options-modal" hidden>
+    <div class="modal__box" role="dialog" aria-modal="true" aria-labelledby="options-title">
+      <div class="rule"><span id="options-title">Opciones</span></div>
+      <div class="modal__body">
+        <div class="option">
+          <label class="check">
+            <input type="checkbox" id="opt-premiere-auto" checked>
+            <span class="check__box" aria-hidden="true"></span>
+            Generar proyecto de Premiere al terminar
+          </label>
+          <div class="option__sub" id="options-version-row">
+            <label class="option__label" for="opt-premiere-version">Versión de Premiere</label>
+            <select class="field field--select" id="opt-premiere-version">
+              <option value="2024">Premiere 2024</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div class="modal__actions">
+        <button class="btn" id="options-discard" type="button">Descartar</button>
+        <button class="btn btn--primary" id="options-save" type="button">Guardar</button>
+      </div>
+    </div>
   </div>
   <script src="barras.js"></script>
   <script src="app.js"></script>

@@ -29,6 +29,11 @@ Todo ocurre en la misma ventana, de arriba abajo:
 4. Las **jornadas** (fecha de grabación) aparecen en líneas con casilla, todas
    marcadas al empezar, con la miniatura del primer y del último clip (se
    amplía al pasar el ratón): desmarca las que no quieras volcar y pulsa *Volcar*.
+   Para volcar solo parte de una jornada, *Elegir clips* despliega debajo de
+   ella la rejilla de miniaturas de todos sus clips (nombre, hora y tamaño):
+   clic marca o quita, Mayús+clic marca un tramo seguido, *Todos* / *Ninguno* /
+   *Invertir* actúan sobre la jornada y la miniatura se amplía al dejar el ratón
+   encima. Una jornada a medias se ve como `[-]` con «n/m clips».
    Si no hay espacio libre suficiente, avisa y deja continuar o cancelar.
 5. Copia los brutos por lotes en orden cronológico; cada bruto va seguido de
    su XML de metadatos de cámara (a la subcarpeta `_xml\`) y de su proxy (a
@@ -39,6 +44,15 @@ Todo ocurre en la misma ventana, de arriba abajo:
 6. Deja un registro `volcado_AAAAMMDD_HHMMSS.txt` en el Destino con el detalle
    de cada fichero. Al acabar o detener, *Salir* cierra y *Reiniciar* vuelve a
    buscar la tarjeta para otro volcado.
+7. Si hay una plantilla de Premiere configurada (un `plantilla_premiere.txt` junto
+   al `.exe` con la ruta de tu `.prproj`, o la variable `VOLCADO_PLANTILLA_PREMIERE`),
+   al acabar el volcado se crea solo `<nombre del destino>.prproj` en el Destino,
+   con los brutos en la carpeta `BRUTOS`, su proxy vinculado y uno tras otro en
+   la secuencia `4K 00`. La opción viene marcada por defecto y se cambia (y se
+   elige la versión de Premiere) en el panel que abre la tuerca al final de la
+   línea de estado. Si se desmarca, al acabar aparece *Crear proyecto de Premiere
+   y abrirlo*, que lo crea y lo abre; pulsarlo otra vez solo vuelve a abrir el
+   mismo proyecto.
 
 ![Miniatura ampliada de una jornada](docs/captura-miniatura.jpg)
 
@@ -133,6 +147,11 @@ Constantes al principio de `volcadosony/nucleo.py`:
 | `CARPETA_PROXIES` | `"Proxies"` | Nombre de la subcarpeta de proxies |
 | `SUFIJO_PROXY_DESTINO` | `"_Proxy"` | Sufijo con el que se renombra el proxy |
 | `CHUNK` | 8 MB | Tamaño de bloque de copia |
+
+**Plantilla de Premiere**: el programa busca el fichero `plantilla_premiere.txt`
+junto al `.exe` (una línea con la ruta del `.prproj`); también vale la variable
+de entorno `VOLCADO_PLANTILLA_PREMIERE`. Sin plantilla configurada, la opción de
+Premiere y el botón manual no aparecen.
 
 ## Licencia
 

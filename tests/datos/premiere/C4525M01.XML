@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<NonRealTimeMeta xmlns="urn:schemas-professionalDisc:nonRealTimeMeta:ver.2.20">
+	<Duration value="312"/>
+	<LtcChangeTable tcFps="25" halfStep="false">
+		<LtcChange frameCount="0" value="16570622" status="increment"/>
+		<LtcChange frameCount="311" value="02100722" status="end"/>
+	</LtcChangeTable>
+	<VideoFormat>
+		<VideoFrame videoCodec="AVC140_3840_2160_H422P@L51" captureFps="25.00p" formatFps="25p"/>
+		<VideoLayout pixel="3840" numOfVerticalLine="2160" aspectRatio="16:9"/>
+	</VideoFormat>
+	<AudioFormat numOfChannel="2">
+		<AudioRecPort port="DIRECT" audioCodec="LPCM16" trackDst="CH1"/>
+		<AudioRecPort port="DIRECT" audioCodec="LPCM16" trackDst="CH2"/>
+	</AudioFormat>
+</NonRealTimeMeta>
