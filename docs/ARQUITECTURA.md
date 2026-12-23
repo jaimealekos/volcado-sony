@@ -37,14 +37,17 @@ Dependencias: `entrada → gui → nucleo → proxies` (gui también usa `proxie
    con «Generar proyecto de Premiere al terminar» (marcada por defecto) y la
    versión de Premiere (solo 2024 por ahora).
 2. Resumen: tarjeta, brutos (clips y tamaño), proxies, proxies huérfanos, jornadas.
-3. Destino: nombre de carpeta (obligatorio) y ruta base (por defecto el Escritorio,
-   botón Examinar con diálogo nativo). Se indica si la carpeta ya existe.
-4. Jornadas: una línea por jornada con casilla, todas marcadas al empezar.
+3. Jornadas: una línea por jornada con casilla, todas marcadas al empezar.
    «Elegir clips» despliega bajo la jornada un anexo (uno abierto cada vez)
    con la rejilla de miniaturas de sus clips para volcar solo parte; la casilla
    de la jornada pasa a `[-]`. Las miniaturas se piden al abrirlo
    (`Api.miniaturas_jornada`); la elección viaja a `preparar`/`volcar` como
    `{"indice": [posiciones]}`.
+4. Destino: nombre de carpeta (obligatorio) y ruta base (por defecto el Escritorio,
+   botón Examinar con diálogo nativo). Se indica si la carpeta ya existe.
+   Con «Trabajar desde la tarjeta» no se copia nada al disco: los proxies de una
+   sola jornada van a `CLIP/Proxys/` y el proyecto de Premiere, si está
+   activado, a `CLIP/`. Contrato: `docs/modulos/tarjeta.md`.
 5. Volcado: tres barras (fichero, lote, total) con porcentaje, bytes, velocidad,
    tiempo y ETA; errores en rojo debajo.
 6. Resultado: mismo resumen que la versión de consola y registro `volcado_*.txt`

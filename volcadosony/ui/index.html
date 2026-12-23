@@ -13,7 +13,7 @@
     <header class="banner">
       <p class="banner__title">VOLCADO SONY</p>
       <p class="banner__sub">Volcado de brutos y proxies de tarjeta SD al disco duro</p>
-      <span class="banner__version">v2.0.1</span>
+      <span class="banner__version">v2.0.2</span>
     </header>
 
     <section class="section" id="sec-card" aria-live="polite">
@@ -42,20 +42,6 @@
       <div class="avisos" id="avisos-summary"></div>
     </section>
 
-    <section class="section" id="sec-dest" hidden>
-      <div class="row">
-        <label class="row__label" for="dest-name">▸ Nombre de la carpeta Destino</label>
-        <input class="field" id="dest-name" type="text" spellcheck="false">
-      </div>
-      <div class="row">
-        <label class="row__label" for="dest-path">▸ Ruta para la carpeta Destino</label>
-        <input class="field" id="dest-path" type="text" placeholder="Escritorio" spellcheck="false">
-        <button class="btn" id="dest-browse" type="button">Examinar</button>
-      </div>
-      <p class="note" id="dest-note" hidden></p>
-      <div class="avisos" id="avisos-dest"></div>
-    </section>
-
     <section class="section" id="sec-days" hidden>
       <div class="rule"><span>Selección por jornadas</span></div>
       <label class="check">
@@ -64,10 +50,41 @@
       </label>
       <div class="days" id="days"></div>
       <div class="avisos" id="avisos-days"></div>
+    </section>
+
+    <section class="section" id="sec-dest" hidden>
+      <div class="rule"><span>Destino</span></div>
+      <label class="check">
+        <input type="checkbox" id="work-card">
+        <span class="check__box" aria-hidden="true"></span>Trabajar desde la tarjeta · <span class="dim">los brutos no se copian al disco</span>
+      </label>
+      <div class="dest-group" id="dest-disk">
+        <div class="row">
+          <label class="row__label" for="dest-name">▸ Nombre de la carpeta Destino</label>
+          <input class="field" id="dest-name" type="text" spellcheck="false">
+        </div>
+        <div class="row">
+          <label class="row__label" for="dest-path">▸ Ruta para la carpeta Destino</label>
+          <input class="field" id="dest-path" type="text" placeholder="Escritorio" spellcheck="false">
+          <button class="btn" id="dest-browse" type="button">Examinar</button>
+        </div>
+        <p class="note" id="dest-note" hidden></p>
+      </div>
+      <div class="dest-group" id="dest-card" hidden>
+        <div class="row">
+          <span class="row__label">▸ Proxies</span>
+          <span class="row__value" id="card-proxies"></span>
+        </div>
+        <div class="row">
+          <span class="row__label">▸ Proyecto de Premiere</span>
+          <span class="row__value" id="card-project"></span>
+        </div>
+      </div>
       <footer class="actions">
         <p class="selection" id="selection"></p>
         <button class="btn btn--primary" id="btn-dump" type="button" disabled>Volcar</button>
       </footer>
+      <div class="avisos" id="avisos-dest"></div>
     </section>
 
     <section class="section" id="sec-space" hidden>

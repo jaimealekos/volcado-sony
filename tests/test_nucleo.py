@@ -757,3 +757,207 @@ def test_resumen_final_cuenta_los_proxies_creados(tmp_path):
         f"1 → carpeta {nucleo.CARPETA_PROXIES}{os.sep} (1 creados)")
     assert filas["Volumen"] == nucleo.gb(1_500_000)
     assert filas["Velocidad media"] == f"{1_500_000 / 1e6:.0f} MB/s"
+
+# --------------------- Trabajar desde la tarjeta -------------------------- #
+
+def test_destino_en_tarjeta_nombre_y_sin_proxy_en_tarjeta(tmp_path):
+    origen = tarjeta_falsa(tmp_path)
+    crear_bruto(origen, "C0001.MP4", 60, mtime=ts(2024, 11, 5))
+    crear_bruto(origen, "C0002.MP4", 40, mtime=ts(2024, 11, 5))
+    crear_proxy(origen, "C0002S03.MP4", 10)
+    clips, _ = nucleo.escanear(origen, lambda _: None)
+    sin, con = clips
+    clip_dir = origen / "PRIVATE" / "M4ROOT" / "CLIP"
+
+    assert nucleo.CARPETA_PROXIES_TARJETA == "Proxys"
+    assert nucleo.destino_en_tarjeta(sin) == (
+        clip_dir / "Proxys" / "C0001_Proxy.MP4")
+    assert nucleo.destino_en_tarjeta(con) == (
+        clip_dir / "Proxys" / "C0002_Proxy.MP4")
+    assert nucleo.nombre_proyecto_tarjeta(date(2026, 12, 23)) == "2026.12.23"
+
+    assert nucleo.sin_proxy_en_tarjeta(clips) == [sin]
+    (clip_dir / "Proxys").mkdir()
+    (clip_dir / "Proxys" / "C0001_Proxy.MP4").write_bytes(b"creado")
+    assert nucleo.sin_proxy_en_tarjeta(clips) == []
+
+
+def test_espacio_en_tarjeta_cuenta_solo_proxies_nuevos(tmp_path):
+    origen = tarjeta_falsa(tmp_path)
+    crear_bruto(origen, "C0001.MP4", 1000, mtime=ts(2024, 11, 5))
+    crear_proxy(origen, "C0001S03.MP4", 100)
+    crear_bruto(origen, "C0002.MP4", 500, mtime=ts(2024, 11, 5))
+    clips, _ = nucleo.escanear(origen, lambda _: None)
+    con, sin = clips
+    medidas = {sin.ruta: proxies.Medidas(100.0, 1.0, "10:00:00:00")}
+    estimado = proxies.tamano_estimado(medidas[sin.ruta])
+
+    assert nucleo.espacio_en_tarjeta(clips, medidas) == 100 + estimado
+
+    destino = nucleo.destino_en_tarjeta(con)
+    destino.parent.mkdir()
+    destino.write_bytes(b"\0" * 100)
+    assert nucleo.espacio_en_tarjeta(clips) == 0
+    assert nucleo.espacio_en_tarjeta(clips, medidas) == estimado
+
+    destino.write_bytes(b"\0" * 50)
+    assert nucleo.espacio_en_tarjeta(clips) == 100
+
+
+def test_describir_jornada_incluye_en_tarjeta(tmp_path):
+    origen = tarjeta_falsa(tmp_path)
+    crear_bruto(origen, "C0001.MP4", 10, mtime=ts(2024, 11, 5))
+    clips, _ = nucleo.escanear(origen, lambda _: None)
+    jornada = nucleo.agrupar_jornadas(clips)[0]
+    clip_dir = origen / "PRIVATE" / "M4ROOT" / "CLIP"
+
+    d = nucleo.describir_jornada(jornada, 1)
+
+    assert d["en_tarjeta"] == {
+        "proxies": str(clip_dir / "Proxys"),
+        "proyecto": str(clip_dir / "2024.11.05.prproj"),
+    }
+
+
+def test_volcar_en_tarjeta_solo_copia_proxies_y_no_toca_la_tarjeta(tmp_path):
+    origen = tarjeta_falsa(tmp_path)
+    clip_dir = origen / "PRIVATE" / "M4ROOT" / "CLIP"
+    sub_dir = origen / "PRIVATE" / "M4ROOT" / "SUB"
+    crear_bruto(origen, "C0001.MP4", 60, mtime=ts(2024, 11, 5))
+    crear_xml(origen, "C0001M01.XML", "2024-11-05T09:00:00Z")
+    proxy = crear_proxy(origen, "C0001S03.MP4", 20)
+    antes = {p: p.read_bytes() for p in
+             (clip_dir / "C0001.MP4", clip_dir / "C0001M01.XML",
+              sub_dir / "C0001S03.MP4")}
+    clips, _ = nucleo.escanear(origen, lambda _: None)
+
+    resultados, errs, _ = nucleo.volcar(
+        clips, clip_dir, lambda _: None, lambda _: None, lambda _: None,
+        threading.Event(), threading.Event(), en_tarjeta=True)
+
+    proxy_dst = clip_dir / "Proxys" / "C0001_Proxy.MP4"
+    assert errs == []
+    assert [(r[1], r[2], r[3]) for r in resultados] == [
+        (proxy_dst, "proxy", "copiado")]
+    assert proxy_dst.read_bytes() == proxy.read_bytes()
+    for ruta, datos in antes.items():
+        assert ruta.read_bytes() == datos
+    assert not (clip_dir / "Proxies").exists()
+    assert not (clip_dir / "_xml").exists()
+    assert not list(origen.rglob("volcado_*.txt"))
+
+    # Repetir la preparación lo omite y no pide espacio.
+    assert nucleo.espacio_en_tarjeta(clips) == 0
+    resultados2, errs2, _ = nucleo.volcar(
+        clips, clip_dir, lambda _: None, lambda _: None, lambda _: None,
+        threading.Event(), threading.Event(), en_tarjeta=True)
+    assert errs2 == []
+    assert [r[3] for r in resultados2] == ["omitido"]
+
+
+def test_volcar_en_tarjeta_renombra_s03_en_minusculas(tmp_path):
+    origen = tarjeta_falsa(tmp_path)
+    clip_dir = origen / "PRIVATE" / "M4ROOT" / "CLIP"
+    crear_bruto(origen, "C0001.MP4", 60, mtime=ts(2024, 11, 5))
+    proxy = crear_proxy(origen, "C0001s03.mp4", 20)
+    clips, _ = nucleo.escanear(origen, lambda _: None)
+
+    resultados, errs, _ = nucleo.volcar(
+        clips, clip_dir, lambda _: None, lambda _: None, lambda _: None,
+        threading.Event(), threading.Event(), en_tarjeta=True)
+
+    assert errs == []
+    destino = clip_dir / "Proxys" / "C0001_Proxy.mp4"
+    assert resultados[0][1] == destino
+    assert destino.read_bytes() == proxy.read_bytes()
+
+
+def test_volcar_en_tarjeta_sin_proxies_no_crea_carpeta(tmp_path):
+    origen = tarjeta_falsa(tmp_path)
+    clip_dir = origen / "PRIVATE" / "M4ROOT" / "CLIP"
+    crear_bruto(origen, "C0001.MP4", 60, mtime=ts(2024, 11, 5))
+    clips, _ = nucleo.escanear(origen, lambda _: None)
+
+    resultados, errs, _ = nucleo.volcar(
+        clips, clip_dir, lambda _: None, lambda _: None, lambda _: None,
+        threading.Event(), threading.Event(), en_tarjeta=True)
+
+    assert resultados == [] and errs == []
+    assert not (clip_dir / "Proxys").exists()
+    assert not (clip_dir / "Proxies").exists()
+    assert not (clip_dir / "_xml").exists()
+
+
+def test_volcar_en_tarjeta_crea_proxy_en_proxys(tmp_path, monkeypatch):
+    origen = tarjeta_falsa(tmp_path)
+    clip_dir = origen / "PRIVATE" / "M4ROOT" / "CLIP"
+    crear_bruto(origen, "C0002.MP4", 60, mtime=ts(2024, 11, 5))
+    clips, _ = nucleo.escanear(origen, lambda _: None)
+    clip = clips[0]
+    medidas = {clip.ruta: proxies.Medidas(100.0, 1.0, "10:00:00:00")}
+    llamadas = []
+
+    def crear_falso(ffmpeg, src, dst, m, al_avance, cancelar, pausa, al_pausa):
+        llamadas.append((src, dst))
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(b"\0" * 10)
+        al_avance(1.0)
+        return "creado"
+
+    monkeypatch.setattr(proxies, "crear_proxy", crear_falso)
+
+    resultados, errs, _ = nucleo.volcar(
+        clips, clip_dir, lambda _: None, lambda _: None, lambda _: None,
+        threading.Event(), threading.Event(), medidas, en_tarjeta=True)
+
+    destino = clip_dir / "Proxys" / "C0002_Proxy.MP4"
+    assert errs == []
+    assert [(r[0], r[1], r[2], r[3]) for r in resultados] == [
+        (clip.ruta, destino, "proxy", "creado")]
+    assert llamadas[0] == (clip.ruta, destino)
+
+
+def test_borrar_copiados_quita_proxys_de_la_tarjeta_sin_tocar_brutos(tmp_path):
+    origen = tarjeta_falsa(tmp_path)
+    clip_dir = origen / "PRIVATE" / "M4ROOT" / "CLIP"
+    bruto = crear_bruto(origen, "C0001.MP4", 60, mtime=ts(2024, 11, 5))
+    proxys = clip_dir / "Proxys"
+    proxys.mkdir()
+    copiado = proxys / "C0001_Proxy.MP4"
+    copiado.write_bytes(b"proxy")
+    omitido = proxys / "C0000_Proxy.MP4"
+    omitido.write_bytes(b"ya estaba")
+
+    borrados, errores = nucleo.borrar_copiados(
+        [(tmp_path / "origen", copiado, "proxy", "copiado")],
+        clip_dir, lambda _: None)
+
+    assert borrados == 1 and errores == []
+    assert not copiado.exists()
+    assert omitido.is_file()
+    assert bruto.is_file()
+    assert proxys.is_dir()
+
+    borrados2, errores2 = nucleo.borrar_copiados(
+        [(tmp_path / "origen", omitido, "proxy", "copiado")],
+        clip_dir, lambda _: None)
+    assert borrados2 == 1 and errores2 == []
+    assert not proxys.exists()
+    assert bruto.is_file()
+
+
+def test_resumen_final_con_brutos_en_tarjeta(tmp_path):
+    src = tmp_path / "C0001S03.MP4"
+    src.write_bytes(b"\0" * 100)
+    destino = tmp_path / "CLIP"
+    destino.mkdir()
+    dst = destino / "Proxys" / "C0001_Proxy.MP4"
+
+    resumen = nucleo.resumen_final(
+        [(src, dst, "proxy", "copiado")], [], 1.0, destino,
+        brutos_en_tarjeta=24)
+
+    filas = dict(resumen["filas"])
+    assert filas["Brutos"] == "24 clips · se quedan en la tarjeta"
+    assert filas["Proxies"] == (
+        f"1 → carpeta {nucleo.CARPETA_PROXIES_TARJETA}{os.sep}")

@@ -55,7 +55,7 @@ def leer_clip(bruto: Path, xml: Path, proxy: Path | None) -> ClipPremiere
 def crear_proyecto(plantilla: Path, clips: list[ClipPremiere], salida: Path) -> Path
 def proyecto_de_volcado(destino: Path, brutos: list[Path],
                         avisar: Callable[[str], None],
-                        plantilla: Path = PLANTILLA) -> Path
+                        plantilla: Path | None = None) -> Path
 ```
 
 ### `leer_clip`
@@ -125,6 +125,7 @@ para no depender de la versión):
 - La plantilla no se modifica nunca.
 
 ### `proyecto_de_volcado`
+- `plantilla=None` usa `PLANTILLA` en el momento de la llamada.
 - `brutos`: rutas de los brutos del volcado ya en `destino`; se ordenan por nombre
   sin distinguir mayúsculas.
 - Por cada bruto: XML en `destino/_xml/<stem>M01.XML`, proxy en

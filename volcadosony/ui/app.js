@@ -43,6 +43,9 @@ const view = {
   confirmarBorrarTimer: null,
   volcadoPendiente: null,
   proxiesACrear: 0,
+  // Modo «trabajar desde la tarjeta» y la selección guardada al activarlo.
+  enTarjeta: false,
+  seleccionGuardada: null,
   // Opciones guardadas con el panel de la tuerca; se aplican al próximo volcado.
   opciones: { premiereAuto: true, premiereVersion: "2024" },
 };
@@ -421,7 +424,7 @@ function cerrarZoom() {
 function cuentaJornada(indice) {
   const jornada = view.jornadaPorIndice.get(indice);
   const elegidos = view.seleccion.get(indice) ?? new Set();
-  const cuenta = { brutos: 0, proxies: 0, necesario: 0, total: 0 };
+  const cuenta = { brutos: 0, proxies: 0, necesario: 0, tarjeta: 0, total: 0 };
   if (!jornada) return cuenta;
   const clips = clipsDe(jornada);
   cuenta.total = clips.length;
@@ -431,6 +434,8 @@ function cuentaJornada(indice) {
     cuenta.brutos += 1;
     cuenta.proxies += clip.proxy ? 1 : 0;
     cuenta.necesario += Number(clip.necesario) || 0;
+    cuenta.tarjeta += (Number(clip.necesario) || 0)
+      - (Number(clip.tamano) || 0);
   }
   return cuenta;
 }
@@ -568,6 +573,7 @@ function pulsarClip(indice, posicion, tramo) {
   if (view.volcando || view.terminado) return;
   const elegidos = view.seleccion.get(indice);
   if (!elegidos) return;
+  limitarAJornada(indice);
   const marcar = !elegidos.has(posicion);
   let desde = posicion;
   let hasta = posicion;
@@ -587,6 +593,7 @@ function elegirEnBloque(indice, accion) {
   const jornada = view.jornadaPorIndice.get(indice);
   const elegidos = view.seleccion.get(indice);
   if (!jornada || !elegidos || view.volcando || view.terminado) return;
+  if (accion !== "ninguno") limitarAJornada(indice);
   const todas = clipsDe(jornada).map((_, posicion) => posicion);
   const nuevas = accion === "todos"
     ? todas
@@ -641,14 +648,33 @@ function clipsElegidos() {
 }
 
 function resumenSeleccion() {
-  const total = { brutos: 0, proxies: 0, necesario: 0 };
+  const total = { brutos: 0, proxies: 0, necesario: 0, tarjeta: 0 };
   for (const indice of indicesMarcados()) {
     const cuenta = cuentaJornada(indice);
     total.brutos += cuenta.brutos;
     total.proxies += cuenta.proxies;
     total.necesario += cuenta.necesario;
+    total.tarjeta += cuenta.tarjeta;
   }
   return total;
+}
+
+function limitarAJornada(indice) {
+  if (!view.enTarjeta) return;
+  for (const jornada of view.jornadas) {
+    if (jornada.indice !== indice) view.seleccion.set(jornada.indice, new Set());
+  }
+}
+
+function copiarSeleccion() {
+  return new Map([...view.seleccion].map(([indice, set]) =>
+    [indice, new Set(set)]));
+}
+
+function restaurarSeleccion(copia) {
+  if (!copia) return;
+  view.seleccion = new Map([...copia].map(([indice, set]) =>
+    [indice, new Set(set)]));
 }
 
 // Casilla de cada jornada: [x] entera, [-] a medias, [ ] nada; y el aviso
@@ -671,21 +697,63 @@ function pintarJornadasMarcadas() {
 }
 
 function puedeVolcar() {
-  return !view.volcando
-    && !view.terminado
-    && view.valido
-    && indicesMarcados().length > 0;
+  if (view.volcando || view.terminado) return false;
+  if (view.enTarjeta) return indicesMarcados().length === 1;
+  return view.valido && indicesMarcados().length > 0;
+}
+
+function pintarTarjeta() {
+  const marcadas = indicesMarcados();
+  const jornada = marcadas.length ? view.jornadaPorIndice.get(marcadas[0]) : null;
+  const proxies = $("#card-proxies");
+  const proyecto = $("#card-project");
+  if (!jornada) {
+    escribir(proxies, "Elige una jornada de rodaje");
+    proxies.className = "row__value is-warn";
+    escribir(proyecto, "—");
+    proyecto.className = "row__value is-dim";
+    return;
+  }
+  const info = jornada.en_tarjeta ?? {};
+  escribir(proxies, info.proxies ?? "—");
+  proxies.className = "row__value";
+  if (view.opciones.premiereAuto !== true) {
+    escribir(proyecto, "No se genera al terminar (opción en la tuerca)");
+    proyecto.className = "row__value is-dim";
+  } else {
+    escribir(proyecto, info.proyecto ?? "—");
+    proyecto.className = "row__value";
+  }
+}
+
+function aplicarModoTarjeta() {
+  $("#dest-disk").hidden = view.enTarjeta;
+  $("#dest-card").hidden = !view.enTarjeta;
+  const labelTodas = $("#all-days").closest("label");
+  if (labelTodas) labelTodas.hidden = view.enTarjeta;
+  $("#btn-dump").textContent = view.enTarjeta ? "Preparar tarjeta" : "Volcar";
+}
+
+function reiniciarModoTarjeta() {
+  view.enTarjeta = false;
+  view.seleccionGuardada = null;
+  $("#work-card").checked = false;
+  aplicarModoTarjeta();
 }
 
 function pintarSeleccion() {
   ocultarProxies();
   pintarJornadasMarcadas();
   pintarAnexo();
+  pintarTarjeta();
   const total = resumenSeleccion();
   escribir(
     $("#selection"),
-    `Seleccionado: ${total.brutos} brutos + ${total.proxies} proxies · `
-      + formatearTamano(total.necesario),
+    view.enTarjeta
+      ? `En la tarjeta: ${total.brutos} brutos · ${total.proxies} proxies a copiar · `
+        + formatearTamano(total.tarjeta)
+      : `Seleccionado: ${total.brutos} brutos + ${total.proxies} proxies · `
+        + formatearTamano(total.necesario),
   );
   const marcadas = indicesMarcados().length;
   const todas = view.jornadas.length > 0 && view.jornadas.every((jornada) => {
@@ -742,7 +810,7 @@ function ocultarProxies() {
   if (seccion) seccion.hidden = true;
 }
 
-function mostrarProxies(nombres, puedeCrear) {
+function mostrarProxies(nombres, puedeCrear, enTarjeta) {
   const texto = nombres.length === 1
     ? "1 clip no tiene proxy:"
     : `${nombres.length} clips no tienen proxy:`;
@@ -751,6 +819,12 @@ function mostrarProxies(nombres, puedeCrear) {
     : `${texto} No se encontró ffmpeg para crearlos.`;
   $("#proxies-list").replaceChildren(
     ...nombres.map((nombre) => crear("li", null, nombre)));
+  $("#proxies-create").textContent = enTarjeta
+    ? "Crear proxies y preparar"
+    : "Crear proxies y volcar";
+  $("#proxies-skip").textContent = enTarjeta
+    ? "Preparar sin crearlos"
+    : "Volcar sin crearlos";
   $("#proxies-create").hidden = !puedeCrear;
   $("#sec-proxies").hidden = false;
   revelar("sec-proxies");
@@ -863,7 +937,7 @@ function anadirError(texto) {
 
 function bloquear(activo) {
   for (const selector of ["#dest-name", "#dest-path", "#dest-browse",
-    "#all-days", "#days input", "#days button", "#options-open"]) {
+    "#work-card", "#all-days", "#days input", "#days button", "#options-open"]) {
     for (const nodo of document.querySelectorAll(selector)) nodo.disabled = activo;
   }
   $("#btn-dump").disabled = activo || !puedeVolcar();
@@ -885,7 +959,7 @@ function jornadasPelicula(indices) {
   });
 }
 
-function empezarVolcado(nombre, ruta, indices, clips, crearProxies = false) {
+function empezarVolcado(nombre, ruta, indices, clips, crearProxies, enTarjeta) {
   cerrarAnexo();
   view.volcando = true;
   view.ajustarAlto = true;
@@ -894,9 +968,13 @@ function empezarVolcado(nombre, ruta, indices, clips, crearProxies = false) {
   $("#sec-progress").hidden = false;
   const total = resumenSeleccion();
   const aCrear = crearProxies ? view.proxiesACrear : 0;
-  view.tituloVolcado = `Volcando ${total.brutos} brutos + ${total.proxies} proxies`
-    + (aCrear > 0 ? ` + ${aCrear} a crear` : "")
-    + ` · ${formatearTamano(total.necesario)}`;
+  view.tituloVolcado = enTarjeta
+    ? `Preparando la tarjeta: ${total.proxies} proxies`
+      + (aCrear > 0 ? ` + ${aCrear} a crear` : "")
+      + ` · ${formatearTamano(total.tarjeta)}`
+    : `Volcando ${total.brutos} brutos + ${total.proxies} proxies`
+      + (aCrear > 0 ? ` + ${aCrear} a crear` : "")
+      + ` · ${formatearTamano(total.necesario)}`;
   view.pausado = false;
   $("#dump-controls").hidden = false;
   actualizarPausa(false);
@@ -912,7 +990,7 @@ function empezarVolcado(nombre, ruta, indices, clips, crearProxies = false) {
   revelar("sec-progress");
   ajustarAltoVentana();
   llamar("volcar", nombre, ruta, indices, clips, crearProxies === true,
-    view.opciones.premiereAuto === true);
+    view.opciones.premiereAuto === true, enTarjeta === true);
 }
 
 function mostrarErrorEspacio(respuesta) {
@@ -930,28 +1008,31 @@ async function pedirVolcado() {
   view.pidiendo = true;
   $("#btn-dump").disabled = true;
   let panel = null;
+  const enTarjeta = view.enTarjeta === true;
   try {
     const nombre = $("#dest-name").value;
     const ruta = $("#dest-path").value;
     const indices = indicesMarcados();
     const clips = clipsElegidos();
     const respuesta = await llamar(
-      "preparar", nombre, ruta, indices, clips, false);
+      "preparar", nombre, ruta, indices, clips, false, enTarjeta);
     if (respuesta.ok !== true) {
       mostrarErrorEspacio(respuesta);
       return;
     }
     const sinProxy = Array.isArray(respuesta.sin_proxy) ? respuesta.sin_proxy : [];
     if (sinProxy.length > 0) {
-      view.volcadoPendiente = { nombre, ruta, indices, clips };
-      panel = { sinProxy, puedeCrear: respuesta.puede_crear === true };
+      view.volcadoPendiente = { nombre, ruta, indices, clips, enTarjeta };
+      panel = { sinProxy, puedeCrear: respuesta.puede_crear === true, enTarjeta };
       return;
     }
-    empezarVolcado(nombre, ruta, indices, clips, false);
+    empezarVolcado(nombre, ruta, indices, clips, false, enTarjeta);
   } finally {
     view.pidiendo = false;
     pintarSeleccion();
-    if (panel) mostrarProxies(panel.sinProxy, panel.puedeCrear);
+    if (panel) {
+      mostrarProxies(panel.sinProxy, panel.puedeCrear, panel.enTarjeta);
+    }
   }
 }
 
@@ -962,8 +1043,10 @@ function pintarResultado(evento) {
   caja.className = `result ${evento.ok ? "result--ok" : "result--err"}`;
   caja.replaceChildren();
 
-  caja.append(crear("p", "result__title",
-    evento.ok ? "✔ VOLCADO COMPLETADO" : "VOLCADO TERMINADO CON ERRORES"));
+  const titulo = evento.en_tarjeta
+    ? (evento.ok ? "✔ TARJETA PREPARADA" : "TARJETA PREPARADA CON ERRORES")
+    : (evento.ok ? "✔ VOLCADO COMPLETADO" : "VOLCADO TERMINADO CON ERRORES");
+  caja.append(crear("p", "result__title", titulo));
 
   if (evento.errores.length) {
     const lista = crear("div", "result__errors");
@@ -1062,10 +1145,11 @@ function terminarDetenido(evento) {
   ocultarControles();
   for (const error of evento.errores ?? []) anadirError(error);
 
+  const prefijo = evento.en_tarjeta ? "Preparación detenida." : "Volcado detenido.";
   const linea = evento.modo === "conservar"
-    ? `Volcado detenido. Se conservan ${evento.copiados} ficheros copiados. `
+    ? `${prefijo} Se conservan ${evento.copiados} ficheros copiados. `
       + `${evento.registro}`
-    : "Volcado detenido. Se borraron "
+    : `${prefijo} Se borraron `
       + `${evento.borrados} ficheros copiados en esta sesión.`;
 
   const caja = $("#result");
@@ -1109,6 +1193,7 @@ function aplicar(evento) {
 
     case "tarjeta": {
       ocultarTarjetaExtra();
+      reiniciarModoTarjeta();
       if (evento.vacia) {
         ocultarDesdeTarjeta();
         mostrarEstado("warn", "!",
@@ -1205,6 +1290,7 @@ function guardarOpciones() {
   view.opciones.premiereAuto = $("#opt-premiere-auto").checked;
   view.opciones.premiereVersion = $("#opt-premiere-version").value;
   cerrarOpciones();
+  pintarTarjeta();
 }
 
 function contenerFocoModal(evento) {
@@ -1266,7 +1352,31 @@ function conectarControles() {
     }
   });
 
+  $("#work-card").addEventListener("change", (evento) => {
+    if (view.pidiendo || view.volcando || view.terminado) {
+      evento.target.checked = !evento.target.checked;
+      return;
+    }
+    $("#sec-space").hidden = true;
+    if (evento.target.checked) {
+      view.seleccionGuardada = copiarSeleccion();
+      if (indicesMarcados().length > 1) {
+        for (const jornada of view.jornadas) {
+          view.seleccion.set(jornada.indice, new Set());
+        }
+        view.ancla = null;
+      }
+    } else {
+      restaurarSeleccion(view.seleccionGuardada);
+      view.seleccionGuardada = null;
+      view.ancla = null;
+    }
+    view.enTarjeta = evento.target.checked;
+    aplicarModoTarjeta();
+    pintarSeleccion();
+  });
   $("#all-days").addEventListener("change", (evento) => {
+    if (view.enTarjeta) return;
     for (const jornada of view.jornadas) {
       elegirJornada(jornada.indice, evento.target.checked);
     }
@@ -1276,7 +1386,9 @@ function conectarControles() {
   $("#days").addEventListener("change", (evento) => {
     const check = evento.target;
     if (!(check instanceof HTMLInputElement) || !check.dataset.indice) return;
-    elegirJornada(Number(check.dataset.indice), check.checked);
+    const indice = Number(check.dataset.indice);
+    elegirJornada(indice, check.checked);
+    if (check.checked) limitarAJornada(indice);
     pintarSeleccion();
   });
   document.addEventListener("keydown", (evento) => {
@@ -1299,8 +1411,9 @@ function conectarControles() {
   $("#btn-stop-keep").addEventListener("click", () => llamar("detener", "conservar"));
   $("#btn-stop-del").addEventListener("click", confirmarBorrar);
   $("#space-continue").addEventListener("click", () => {
+    if (!puedeVolcar()) return;
     empezarVolcado($("#dest-name").value, $("#dest-path").value, indicesMarcados(),
-      clipsElegidos());
+      clipsElegidos(), false, view.enTarjeta);
   });
   $("#space-cancel").addEventListener("click", () => {
     $("#sec-space").hidden = true;
@@ -1314,16 +1427,16 @@ function conectarControles() {
     $("#proxies-create").disabled = true;
     $("#proxies-skip").disabled = true;
     try {
-      const { nombre, ruta, indices, clips } = pendiente;
+      const { nombre, ruta, indices, clips, enTarjeta } = pendiente;
       const respuesta = await llamar(
-        "preparar", nombre, ruta, indices, clips, true);
+        "preparar", nombre, ruta, indices, clips, true, enTarjeta === true);
       ocultarProxies();
       if (respuesta.ok !== true) {
         mostrarErrorEspacio(respuesta);
         return;
       }
       view.proxiesACrear = Number(respuesta.a_crear) || 0;
-      empezarVolcado(nombre, ruta, indices, clips, true);
+      empezarVolcado(nombre, ruta, indices, clips, true, enTarjeta === true);
     } finally {
       view.pidiendo = false;
       $("#proxies-create").disabled = false;
@@ -1336,7 +1449,7 @@ function conectarControles() {
     if (!pendiente) return;
     ocultarProxies();
     empezarVolcado(pendiente.nombre, pendiente.ruta, pendiente.indices,
-      pendiente.clips, false);
+      pendiente.clips, false, pendiente.enTarjeta === true);
   });
 }
 

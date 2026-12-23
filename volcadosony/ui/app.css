@@ -272,6 +272,26 @@ button, input {
   white-space: nowrap;
 }
 
+.dest-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5em;
+}
+
+.row__value {
+  color: var(--green);
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.row__value.is-warn {
+  color: var(--yellow);
+}
+
+.row__value.is-dim {
+  color: var(--dim);
+}
+
 .row--manual {
   flex-wrap: nowrap;
 }

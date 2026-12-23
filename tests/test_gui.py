@@ -2,11 +2,14 @@
 """Pruebas de `volcadosony.gui`: `Api` y `Emisor` con ventana falsa, sin red ni ventana real."""
 
 import base64
+import gzip
 import json
 import os
+import shutil
 import threading
 import time
 import uuid
+import xml.etree.ElementTree as ET
 from datetime import datetime
 from pathlib import Path
 
@@ -1081,3 +1084,244 @@ def test_abrir_con_sistema_usa_startfile_en_windows_y_open_en_mac(tmp_path, monk
     monkeypatch.setattr(gui.subprocess, "Popen", popen.append)
     gui.abrir_con_sistema(ruta)
     assert popen == [["open", str(ruta)]]
+
+
+# --------------------- Trabajar desde la tarjeta -------------------------- #
+
+def test_volcar_en_tarjeta_rechaza_dos_jornadas(tmp_path):
+    tarjeta = tarjeta_falsa(tmp_path)
+    crear_bruto(tarjeta, "C0001.MP4", 60, mtime=ts(2024, 11, 5))
+    crear_bruto(tarjeta, "C0002.MP4", 70, mtime=ts(2024, 11, 6))
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+        antes = sorted(str(p) for p in tarjeta.rglob("*"))
+        api.volcar("", "", [1, 2], en_tarjeta=True)
+        error = esperar_evento(ventana, "error")
+        time.sleep(0.2)
+    finally:
+        api._al_cerrar()
+
+    assert error["texto"] == "Para trabajar desde la tarjeta elige una sola jornada."
+    assert [e for e in ventana.eventos() if e["type"] == "fin"] == []
+    assert sorted(str(p) for p in tarjeta.rglob("*")) == antes
+
+
+def test_volcar_en_tarjeta_con_nombre_vacio_termina_en_fin(tmp_path):
+    tarjeta = tarjeta_falsa(tmp_path)
+    crear_bruto(tarjeta, "C0001.MP4", 60, mtime=ts(2024, 11, 5))
+    crear_proxy(tarjeta, "C0001S03.MP4", 20)
+    clip_dir = tarjeta / "PRIVATE" / "M4ROOT" / "CLIP"
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+        api.volcar("", "", [1], en_tarjeta=True)
+        fin = esperar_evento(ventana, "fin")
+    finally:
+        api._al_cerrar()
+
+    assert fin["ok"] is True
+    assert fin["en_tarjeta"] is True
+    assert fin["registro"] == f"Brutos sin tocar en {clip_dir}"
+    assert not list(tarjeta.rglob("volcado_*.txt"))
+    assert (clip_dir / "Proxys" / "C0001_Proxy.MP4").is_file()
+    filas = dict(fin["filas"])
+    assert filas["Brutos"] == "1 clips · se quedan en la tarjeta"
+    assert filas["Proxies"] == (
+        f"1 → carpeta {nucleo.CARPETA_PROXIES_TARJETA}{os.sep}")
+
+
+def test_preparar_en_tarjeta_usa_la_carpeta_de_brutos_y_sin_proxy_en_tarjeta(
+        tmp_path, monkeypatch):
+    tarjeta = tarjeta_falsa(tmp_path)
+    crear_bruto(tarjeta, "C0001.MP4", 10, mtime=ts(2024, 11, 5))
+    crear_proxy(tarjeta, "C0001S03.MP4", 5)
+    crear_bruto(tarjeta, "C0002.MP4", 20, mtime=ts(2024, 11, 5))
+    crear_bruto(tarjeta, "C0003.MP4", 30, mtime=ts(2024, 11, 5))
+    clip_dir = tarjeta / "PRIVATE" / "M4ROOT" / "CLIP"
+    (clip_dir / "Proxys").mkdir()
+    (clip_dir / "Proxys" / "C0003_Proxy.MP4").write_bytes(b"\0" * 30)
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+        monkeypatch.setattr(proxies, "ffmpeg_ruta", lambda: "ffmpeg")
+        capturado = {}
+
+        def espacio_falso(base, necesario):
+            capturado["base"] = base
+            capturado["necesario"] = necesario
+            return 10**12
+
+        monkeypatch.setattr(nucleo, "comprobar_espacio", espacio_falso)
+
+        respuesta = api.preparar("ignorado", str(tmp_path / "otra"), [1],
+                                 None, False, True)
+        assert respuesta == {
+            "ok": True, "sin_proxy": ["C0002.MP4"], "puede_crear": True}
+        assert capturado["base"] == clip_dir
+        assert capturado["necesario"] == 5
+
+        medidas = proxies.Medidas(100.0, 2.0, None)
+        vistas = {}
+
+        def medir_falso(seleccion, avisar):
+            vistas["nombres"] = [c.ruta.name for c in seleccion]
+            return {seleccion[0].ruta: medidas}
+
+        monkeypatch.setattr(nucleo, "medir_sin_proxy", medir_falso)
+        respuesta2 = api.preparar("ignorado", str(tmp_path / "otra"), [1],
+                                  None, True, True)
+        assert respuesta2 == {"ok": True, "a_crear": 1}
+        assert vistas["nombres"] == ["C0002.MP4"]
+        assert capturado["necesario"] == 5 + proxies.tamano_estimado(medidas)
+
+        vacia = api.preparar("x", str(tmp_path), [], None, False, True)
+        assert vacia["ok"] is False and vacia["mensaje"]
+    finally:
+        api._al_cerrar()
+
+
+def test_detener_borrar_en_tarjeta_borra_solo_proxies_copiados(
+        tmp_path, monkeypatch):
+    tarjeta = tarjeta_falsa(tmp_path)
+    clip_dir = tarjeta / "PRIVATE" / "M4ROOT" / "CLIP"
+    b1 = crear_bruto(tarjeta, "C0001.MP4", 60, mtime=ts(2024, 11, 5))
+    b2 = crear_bruto(tarjeta, "C0002.MP4", 70, mtime=ts(2024, 11, 5))
+    crear_proxy(tarjeta, "C0001S03.MP4", 20)
+    crear_proxy(tarjeta, "C0002S03.MP4", 30)
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    copia = CopiaLenta(monkeypatch)
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+        api.volcar("", "", [1], en_tarjeta=True)
+        assert copia.copiado_uno.wait(2)
+        api.pausar()
+        api.detener("borrar")
+        copia.continuar.set()
+        detenido = esperar_evento(ventana, "detenido")
+    finally:
+        copia.continuar.set()
+        api._al_cerrar()
+
+    assert detenido["modo"] == "borrar"
+    assert detenido["en_tarjeta"] is True
+    assert detenido["borrados"] == 1
+    assert b1.is_file() and b2.is_file()
+    assert not (clip_dir / "Proxys").exists()
+
+
+def test_detener_conservar_en_tarjeta_no_escribe_registro(tmp_path, monkeypatch):
+    tarjeta = tarjeta_falsa(tmp_path)
+    clip_dir = tarjeta / "PRIVATE" / "M4ROOT" / "CLIP"
+    crear_bruto(tarjeta, "C0001.MP4", 60, mtime=ts(2024, 11, 5))
+    crear_bruto(tarjeta, "C0002.MP4", 70, mtime=ts(2024, 11, 5))
+    crear_proxy(tarjeta, "C0001S03.MP4", 20)
+    crear_proxy(tarjeta, "C0002S03.MP4", 30)
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    copia = CopiaLenta(monkeypatch)
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+        api.volcar("", "", [1], en_tarjeta=True)
+        assert copia.copiado_uno.wait(2)
+        api.pausar()
+        api.detener("conservar")
+        copia.continuar.set()
+        detenido = esperar_evento(ventana, "detenido")
+    finally:
+        copia.continuar.set()
+        api._al_cerrar()
+
+    assert detenido["modo"] == "conservar"
+    assert detenido["en_tarjeta"] is True
+    assert detenido["registro"] == f"Brutos sin tocar en {clip_dir}"
+    assert detenido["copiados"] == 1
+    assert not list(tarjeta.rglob("volcado_*.txt"))
+    assert (clip_dir / "Proxys" / "C0001_Proxy.MP4").is_file()
+
+
+def test_volcar_en_tarjeta_con_premiere_auto_crea_el_proyecto_en_clip(
+        tmp_path, monkeypatch):
+    datos = Path(__file__).parent / "datos" / "premiere"
+    monkeypatch.setattr(gui.prproj, "PLANTILLA", datos / "plantilla.prproj")
+    tarjeta = tarjeta_falsa(tmp_path)
+    clip_dir = tarjeta / "PRIVATE" / "M4ROOT" / "CLIP"
+    bruto = crear_bruto(tarjeta, "C4525.MP4", 10, mtime=ts(2024, 11, 5))
+    shutil.copy(datos / "C4525M01.XML", clip_dir / "C4525M01.XML")
+    crear_proxy(tarjeta, "C4525S03.MP4", 5)
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+        fecha = api._jornadas[0].fecha
+        api.volcar("", "", [1], None, False, True, True)
+        fin = esperar_evento(ventana, "fin")
+    finally:
+        api._al_cerrar()
+
+    salida = clip_dir / f"{nucleo.nombre_proyecto_tarjeta(fecha)}.prproj"
+    assert fin["ok"] is True
+    assert fin["premiere_auto"]["ok"] is True
+    assert salida.is_file()
+    raiz = ET.fromstring(gzip.decompress(salida.read_bytes()))
+    rutas = {m.findtext("FilePath") for m in raiz.iter("Media")
+             if m.findtext("FilePath")}
+    assert str(bruto).replace("/", "\\") in rutas
+    proxy = clip_dir / "Proxys" / "C4525_Proxy.MP4"
+    assert str(proxy).replace("/", "\\") in rutas
+
+
+class ProyectoFalsoTarjeta:
+    """Doble de `proyecto_de_volcado` que admite las opciones de tarjeta."""
+
+    def __init__(self, ruta):
+        self.ruta = ruta
+        self.llamadas = []
+
+    def __call__(self, destino, brutos, avisar, **opciones):
+        self.llamadas.append((destino, list(brutos), opciones))
+        return self.ruta
+
+
+def test_premiere_manual_en_tarjeta_pasa_opciones_y_brutos_completos(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(gui.prproj, "PLANTILLA", plantilla_de_prueba(tmp_path))
+    tarjeta = tarjeta_falsa(tmp_path)
+    clip_dir = tarjeta / "PRIVATE" / "M4ROOT" / "CLIP"
+    crear_bruto(tarjeta, "C0001.MP4", 60, mtime=ts(2024, 11, 5))
+    crear_bruto(tarjeta, "C0002.MP4", 70, mtime=ts(2024, 11, 5))
+    crear_proxy(tarjeta, "C0001S03.MP4", 20)
+    creado = clip_dir / "2024.11.05.prproj"
+    proyecto = ProyectoFalsoTarjeta(creado)
+    monkeypatch.setattr(gui.prproj, "proyecto_de_volcado", proyecto)
+    abiertos = []
+    monkeypatch.setattr(gui, "abrir_con_sistema", abiertos.append)
+    api, ventana = api_de_prueba(tmp_path, str(tarjeta))
+    try:
+        api.iniciar()
+        esperar_evento(ventana, "tarjeta")
+        api.volcar("", "", [1], en_tarjeta=True)
+        fin = esperar_evento(ventana, "fin")
+        assert proyecto.llamadas == []
+        respuesta = api.premiere_abrir()
+    finally:
+        api._al_cerrar()
+
+    assert fin["premiere"] is True
+    assert fin["premiere_auto"] is None
+    assert fin["en_tarjeta"] is True
+    assert respuesta["ok"] is True
+    assert abiertos == [creado]
+    assert len(proyecto.llamadas) == 1
+    destino, brutos, opciones = proyecto.llamadas[0]
+    assert destino == clip_dir
+    assert brutos == [clip_dir / "C0001.MP4", clip_dir / "C0002.MP4"]
+    assert opciones == {
+        "carpeta_xml": "",
+        "carpeta_proxies": nucleo.CARPETA_PROXIES_TARJETA,
+        "nombre": "2024.11.05",
+    }

@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import threading
+from datetime import date
 from pathlib import Path
 
 import webview
@@ -185,6 +186,7 @@ class Api:
         self._premiere_destino: Path | None = None
         self._premiere_brutos: list[Path] = []
         self._premiere_proyecto: Path | None = None
+        self._premiere_tarjeta: date | None = None
 
     # ----------------------------- Eventos --------------------------------- #
 
@@ -354,17 +356,39 @@ class Api:
         }
 
     def preparar(self, nombre: str, ruta: str, indices: list[int],
-                 clips: dict | None = None, crear_proxies: bool = False) -> dict:
+                 clips: dict | None = None, crear_proxies: bool = False,
+                 en_tarjeta: bool = False) -> dict:
         """Comprueba el espacio de lo elegido antes de volcar.
 
         Sin `crear_proxies` solo informa de los brutos sin proxy; con él los
-        mide y suma su estimación al espacio necesario."""
-        base = Path(ruta) if ruta and ruta.strip() else nucleo.escritorio(self._avisar)
+        mide y suma su estimación al espacio necesario. Con `en_tarjeta`, el
+        espacio se comprueba en la tarjeta y solo se cuentan los proxies."""
         seleccion = self._seleccion(indices, clips)
+        if en_tarjeta and not seleccion:
+            return {
+                "ok": False,
+                "mensaje": "No hay ningún clip seleccionado para preparar.",
+            }
+        if en_tarjeta:
+            base = seleccion[0].ruta.parent
+        else:
+            base = (Path(ruta) if ruta and ruta.strip()
+                    else nucleo.escritorio(self._avisar))
         if crear_proxies:
-            self._medidas = nucleo.medir_sin_proxy(seleccion, self._avisar)
-            necesario = nucleo.espacio_necesario(seleccion, self._medidas)
+            pendientes = (nucleo.sin_proxy_en_tarjeta(seleccion)
+                          if en_tarjeta else seleccion)
+            self._medidas = nucleo.medir_sin_proxy(pendientes, self._avisar)
+            necesario = (nucleo.espacio_en_tarjeta(seleccion, self._medidas)
+                         if en_tarjeta
+                         else nucleo.espacio_necesario(seleccion, self._medidas))
             extra: dict = {"a_crear": len(self._medidas)}
+        elif en_tarjeta:
+            necesario = nucleo.espacio_en_tarjeta(seleccion)
+            extra = {
+                "sin_proxy": [c.ruta.name for c in
+                              nucleo.sin_proxy_en_tarjeta(seleccion)],
+                "puede_crear": proxies.ffmpeg_ruta() is not None,
+            }
         else:
             necesario = nucleo.espacio_necesario(seleccion)
             extra = {
@@ -391,18 +415,26 @@ class Api:
 
     def volcar(self, nombre: str, ruta: str, indices: list[int],
                clips: dict | None = None, crear_proxies: bool = False,
-               premiere_auto: bool = False) -> None:
+               premiere_auto: bool = False, en_tarjeta: bool = False) -> None:
         """Copia lo elegido en un hilo; una sola vez por sesión.
 
         `indices`: jornadas marcadas. `clips`: para las jornadas elegidas clip
         a clip, {"indice": [posiciones dentro de la jornada]}. `crear_proxies`
         añade la creación de los proxies medidos en `preparar`. Con
         `premiere_auto`, al terminar se crea el proyecto de Premiere en el
-        destino, sin abrirlo ni ofrecer el botón manual."""
-        saneado = nucleo.sanear_nombre(nombre)
-        if not saneado:
-            self._error("El nombre de la carpeta Destino no puede estar vacío.")
-            return
+        destino, sin abrirlo ni ofrecer el botón manual. Con `en_tarjeta`,
+        `nombre` y `ruta` se ignoran y solo se preparan los proxies en la
+        tarjeta."""
+        if en_tarjeta:
+            if len({int(i) for i in indices}) > 1:
+                self._error(
+                    "Para trabajar desde la tarjeta elige una sola jornada.")
+                return
+        else:
+            saneado = nucleo.sanear_nombre(nombre)
+            if not saneado:
+                self._error("El nombre de la carpeta Destino no puede estar vacío.")
+                return
         seleccion = self._seleccion(indices, clips)
         if not seleccion:
             self._error("No hay ningún clip seleccionado para volcar.")
@@ -412,15 +444,19 @@ class Api:
                 self._error("El volcado ya se ha realizado en esta sesión.")
                 return
             self._volcado_iniciado = True
-        base = Path(ruta) if ruta and ruta.strip() else nucleo.escritorio(self._avisar)
-        destino = base / saneado
+        if en_tarjeta:
+            destino = seleccion[0].ruta.parent
+        else:
+            base = (Path(ruta) if ruta and ruta.strip()
+                    else nucleo.escritorio(self._avisar))
+            destino = base / saneado
         self._cancelar.clear()
         self._pausa.clear()
         self._modo_detener = None
         medidas = self._medidas if crear_proxies else None
         self._hilo_volcado = threading.Thread(
             target=self._copiar, args=(seleccion, destino, medidas,
-                                       premiere_auto),
+                                       premiere_auto, en_tarjeta),
             daemon=True)
         self._hilo_volcado.start()
 
@@ -443,6 +479,7 @@ class Api:
         self._premiere_destino = None
         self._premiere_brutos = []
         self._premiere_proyecto = None
+        self._premiere_tarjeta = None
         self._escaneo += 1
         return True
 
@@ -502,8 +539,15 @@ class Api:
                           f"{self._premiere_proyecto}"),
             }
         try:
-            self._premiere_proyecto = prproj.proyecto_de_volcado(
-                self._premiere_destino, self._premiere_brutos, self._avisar)
+            if self._premiere_tarjeta is not None:
+                self._premiere_proyecto = prproj.proyecto_de_volcado(
+                    self._premiere_destino, self._premiere_brutos, self._avisar,
+                    carpeta_xml="",
+                    carpeta_proxies=nucleo.CARPETA_PROXIES_TARJETA,
+                    nombre=nucleo.nombre_proyecto_tarjeta(self._premiere_tarjeta))
+            else:
+                self._premiere_proyecto = prproj.proyecto_de_volcado(
+                    self._premiere_destino, self._premiere_brutos, self._avisar)
         except Exception as e:
             log.exception("No se pudo crear el proyecto de Premiere en %s",
                           self._premiere_destino)
@@ -597,36 +641,51 @@ class Api:
 
     def _copiar(self, seleccion: list[nucleo.Clip], destino: Path,
                 medidas: dict[Path, proxies.Medidas] | None = None,
-                premiere_auto: bool = False) -> None:
+                premiere_auto: bool = False, en_tarjeta: bool = False) -> None:
         try:
             try:
-                resultados, errores, segundos = nucleo.volcar(
-                    seleccion, destino, self._avisar, self._progreso,
-                    self._error, self._cancelar, self._pausa, medidas)
+                if en_tarjeta:
+                    resultados, errores, segundos = nucleo.volcar(
+                        seleccion, destino, self._avisar, self._progreso,
+                        self._error, self._cancelar, self._pausa, medidas,
+                        en_tarjeta=True)
+                else:
+                    resultados, errores, segundos = nucleo.volcar(
+                        seleccion, destino, self._avisar, self._progreso,
+                        self._error, self._cancelar, self._pausa, medidas)
             except nucleo.Cancelado as e:
-                self._detener_volcado(e, destino)
+                self._detener_volcado(e, destino, en_tarjeta)
                 return
 
             self._modo_detener = None
             self._pausa.clear()
-            resumen = nucleo.resumen_final(resultados, errores, segundos, destino)
+            resumen = nucleo.resumen_final(
+                resultados, errores, segundos, destino,
+                brutos_en_tarjeta=len(seleccion) if en_tarjeta else None)
             self._premiere_destino = destino
-            self._premiere_brutos = [
-                r[1] for r in resultados
-                if r[2] == "bruto"
-                and r[3] in ("copiado", "omitido", "reemplazado")]
+            self._premiere_tarjeta = seleccion[0].fecha if en_tarjeta else None
+            if en_tarjeta:
+                self._premiere_brutos = [c.ruta for c in seleccion]
+            else:
+                self._premiere_brutos = [
+                    r[1] for r in resultados
+                    if r[2] == "bruto"
+                    and r[3] in ("copiado", "omitido", "reemplazado")]
             disponible = (bool(self._premiere_brutos)
                           and prproj.PLANTILLA.is_file())
             auto = self._generar_premiere() if premiere_auto else None
+            registro = (f"Brutos sin tocar en {destino}" if en_tarjeta
+                        else self._guardar_registro(
+                            resultados, errores, segundos, destino))
             self._emisor.emitir({
                 "type": "fin",
                 "ok": resumen["ok"],
                 "filas": resumen["filas"],
                 "errores": errores,
-                "registro": self._guardar_registro(
-                    resultados, errores, segundos, destino),
+                "registro": registro,
                 "premiere": disponible and not premiere_auto,
                 "premiere_auto": auto,
+                "en_tarjeta": en_tarjeta,
             })
         except Exception as e:
             log.exception("Falló el volcado en %s", destino)
@@ -634,9 +693,10 @@ class Api:
             self._error(texto)
             self._emisor.emitir({"type": "fin", "ok": False, "filas": [],
                                  "errores": [texto], "registro": texto,
-                                 "premiere": False})
+                                 "premiere": False, "en_tarjeta": en_tarjeta})
 
-    def _detener_volcado(self, e: nucleo.Cancelado, destino: Path) -> None:
+    def _detener_volcado(self, e: nucleo.Cancelado, destino: Path,
+                         en_tarjeta: bool = False) -> None:
         """Convierte la cancelación en `cancelado` o `detenido` según el modo."""
         modo = self._modo_detener
         self._modo_detener = None
@@ -647,13 +707,16 @@ class Api:
         if modo == "conservar":
             copiados = sum(1 for r in e.resultados
                            if r[3] in ("copiado", "reemplazado", "creado"))
+            registro = (f"Brutos sin tocar en {destino}" if en_tarjeta
+                        else self._guardar_registro(
+                            e.resultados, e.errores, e.segundos, destino))
             self._emisor.emitir({
                 "type": "detenido",
                 "modo": "conservar",
                 "copiados": copiados,
-                "registro": self._guardar_registro(
-                    e.resultados, e.errores, e.segundos, destino),
+                "registro": registro,
                 "errores": list(e.errores),
+                "en_tarjeta": en_tarjeta,
             })
             return
         borrados, errores = nucleo.borrar_copiados(
@@ -664,6 +727,7 @@ class Api:
             "borrados": borrados,
             "errores": list(e.errores) + errores,
             "destino": str(destino),
+            "en_tarjeta": en_tarjeta,
         })
 
     def _guardar_registro(self, resultados: list, errores: list[str],

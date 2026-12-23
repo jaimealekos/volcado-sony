@@ -440,3 +440,34 @@ def test_sin_meipass_el_molde_esta_junto_al_modulo(monkeypatch):
     monkeypatch.delattr(premiere.sys, "_MEIPASS", raising=False)
     assert premiere._ruta_molde() == Path(premiere.__file__).with_name("premiere_molde.xml")
     assert premiere._ruta_molde().is_file()
+
+
+# ------------------- Proyecto creado en la tarjeta ------------------------- #
+
+def test_proyecto_de_volcado_en_tarjeta_usa_xml_junto_al_bruto_y_nombre(tmp_path):
+    clip_dir = tmp_path / "PRIVATE" / "M4ROOT" / "CLIP"
+    (clip_dir / "Proxys").mkdir(parents=True)
+    shutil.copy(XML_EJEMPLO, clip_dir / "C4525M01.XML")
+    bruto = clip_dir / "C4525.MP4"
+    bruto.write_bytes(b"")
+    proxy = clip_dir / "Proxys" / "C4525_Proxy.MP4"
+    proxy.write_bytes(b"")
+
+    avisos = []
+    salida = premiere.proyecto_de_volcado(
+        clip_dir, [bruto], avisos.append, plantilla=PLANTILLA,
+        carpeta_xml="", carpeta_proxies="Proxys", nombre="2026.12.23")
+
+    assert salida == clip_dir / "2026.12.23.prproj"
+    assert avisos == []
+    raiz = leer_prproj(salida)
+    assert nombres_en_items(raiz) == ["C4525.MP4"]
+    rutas = {m.findtext("FilePath") for m in raiz.iter("Media")
+             if m.findtext("FilePath")}
+    assert str(bruto).replace("/", "\\") in rutas
+    assert str(proxy).replace("/", "\\") in rutas
+
+    segunda = premiere.proyecto_de_volcado(
+        clip_dir, [bruto], avisos.append, plantilla=PLANTILLA,
+        carpeta_xml="", carpeta_proxies="Proxys", nombre="2026.12.23")
+    assert segunda == clip_dir / "2026.12.23 (2).prproj"

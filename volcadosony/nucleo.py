@@ -28,12 +28,13 @@ from . import proxies
 
 # ----------------------------- Configuracion ------------------------------ #
 
-VERSION = "2.0.1"
+VERSION = "2.0.2"
 
 CHUNK = 8 * 1024 * 1024          # tamano de bloque de copia (8 MB)
 COPIAR_XML = True                # copiar tambien los sidecars XML de los brutos
 CARPETA_XML = "_xml"             # nombre de la subcarpeta de sidecars XML
 CARPETA_PROXIES = "Proxies"      # nombre de la subcarpeta de proxies
+CARPETA_PROXIES_TARJETA = "Proxys"  # subcarpeta de proxies junto a los brutos, en la tarjeta
 SUFIJO_PROXY_ORIGEN = "S03"      # sufijo Sony del proxy
 SUFIJO_PROXY_DESTINO = "_Proxy"  # sufijo con el que se renombra al copiar
 MARGEN_ESPACIO = 1.02            # margen de seguridad al comprobar el espacio libre
@@ -328,6 +329,7 @@ def resumen_tarjeta(clips: list[Clip], huerfanos: int, origen: Path) -> dict:
 
 
 def describir_jornada(j: Jornada, total: int) -> dict:
+    clip_dir = j.clips[0].ruta.parent
     return {
         "indice": j.indice,
         "titulo": f"Lote {j.indice}/{total}",
@@ -343,6 +345,10 @@ def describir_jornada(j: Jornada, total: int) -> dict:
         "proxies": j.con_proxy,
         "necesario": espacio_necesario(j.clips),
         "clips": [describir_clip(c) for c in j.clips],
+        "en_tarjeta": {
+            "proxies": str(clip_dir / CARPETA_PROXIES_TARJETA),
+            "proyecto": str(clip_dir / f"{nombre_proyecto_tarjeta(j.fecha)}.prproj"),
+        },
     }
 
 
@@ -376,6 +382,40 @@ def espacio_necesario(seleccion: list[Clip],
 def sin_proxy(seleccion: list[Clip]) -> list[Clip]:
     """Clips de la selección que no tienen proxy en la tarjeta."""
     return [c for c in seleccion if c.proxy is None]
+
+
+def destino_en_tarjeta(clip: Clip) -> Path:
+    """Ruta del proxy de `clip` junto a los brutos, en la tarjeta."""
+    nombre = (nombre_proxy_destino(clip.proxy) if clip.proxy
+              else nombre_proxy_nuevo(clip))
+    return clip.ruta.parent / CARPETA_PROXIES_TARJETA / nombre
+
+
+def nombre_proyecto_tarjeta(fecha: date) -> str:
+    """Nombre del proyecto de Premiere de una jornada: `2026.12.23`."""
+    return f"{fecha:%Y.%m.%d}"
+
+
+def sin_proxy_en_tarjeta(seleccion: list[Clip]) -> list[Clip]:
+    """Clips sin proxy de cámara cuyo proxy de tarjeta aún no existe."""
+    return [c for c in sin_proxy(seleccion)
+            if not destino_en_tarjeta(c).exists()]
+
+
+def espacio_en_tarjeta(seleccion: list[Clip],
+                       medidas: dict[Path, proxies.Medidas] | None = None) -> int:
+    """Bytes nuevos que ocuparán los proxies en la tarjeta (nunca brutos)."""
+    nuevo = 0
+    for c in seleccion:
+        if c.proxy:
+            destino = destino_en_tarjeta(c)
+            tamano = c.proxy.stat().st_size
+            if not (destino.exists() and destino.stat().st_size == tamano):
+                nuevo += tamano
+    for c in sin_proxy_en_tarjeta(seleccion):
+        if medidas and c.ruta in medidas:
+            nuevo += proxies.tamano_estimado(medidas[c.ruta])
+    return nuevo
 
 
 def medir_sin_proxy(seleccion: list[Clip],
@@ -541,18 +581,30 @@ def volcar(seleccion: list[Clip], destino: Path, avisar: Callable[[str], None],
            al_error: Callable[[str], None],
            cancelar: threading.Event,
            pausa: threading.Event,
-           medidas: dict[Path, proxies.Medidas] | None = None) -> tuple[list, list, float]:
+           medidas: dict[Path, proxies.Medidas] | None = None,
+           en_tarjeta: bool = False) -> tuple[list, list, float]:
     """Copia cada bruto por lotes de jornada, seguido de su XML y su proxy.
 
     `medidas` (clave `clip.ruta`) es la orden de crear proxies para los clips
-    que no tienen. Devuelve (resultados, errores, segundos activos). En pausa no
-    lee ni escribe; `Cancelado` lleva lo completado hasta ese momento."""
+    que no tienen. Con `en_tarjeta`, `destino` es la carpeta de los brutos y
+    solo se copian o crean proxies en `Proxys/`. Devuelve (resultados, errores,
+    segundos activos). En pausa no lee ni escribe; `Cancelado` lleva lo
+    completado hasta ese momento."""
     grupos: list[tuple[str, list[tuple[Path, Path, str, int,
                                         proxies.Medidas | None]]]] = []
     jornadas = agrupar_jornadas(seleccion)
     for j in jornadas:
         trabajos = []
         for c in j.clips:
+            if en_tarjeta:
+                if c.proxy:
+                    trabajos.append((c.proxy, destino_en_tarjeta(c), "proxy",
+                                     c.proxy.stat().st_size, None))
+                elif medidas and c.ruta in medidas:
+                    m = medidas[c.ruta]
+                    trabajos.append((c.ruta, destino_en_tarjeta(c), "proxy",
+                                     proxies.tamano_estimado(m), m))
+                continue
             trabajos.append((c.ruta, destino / c.ruta.name, "bruto",
                              c.ruta.stat().st_size, None))
             if COPIAR_XML and c.xml:
@@ -576,11 +628,15 @@ def volcar(seleccion: list[Clip], destino: Path, avisar: Callable[[str], None],
     hay_proxy = any(t[2] == "proxy" for t in todos)
     ffmpeg = proxies.ffmpeg_ruta() if any(t[4] is not None for t in todos) else None
 
-    destino.mkdir(parents=True, exist_ok=True)
-    if hay_xml:
-        (destino / CARPETA_XML).mkdir(exist_ok=True)
-    if hay_proxy:
-        (destino / CARPETA_PROXIES).mkdir(exist_ok=True)
+    if en_tarjeta:
+        if hay_proxy:
+            (destino / CARPETA_PROXIES_TARJETA).mkdir(parents=True, exist_ok=True)
+    else:
+        destino.mkdir(parents=True, exist_ok=True)
+        if hay_xml:
+            (destino / CARPETA_XML).mkdir(exist_ok=True)
+        if hay_proxy:
+            (destino / CARPETA_PROXIES).mkdir(exist_ok=True)
 
     pausa = _PausaContada(pausa)
     resultados, errores = [], []
@@ -724,7 +780,8 @@ def borrar_copiados(resultados, destino: Path,
         except OSError as e:
             fallo(ruta, str(e))
 
-    for carpeta in (destino / CARPETA_XML, destino / CARPETA_PROXIES, destino):
+    for carpeta in (destino / CARPETA_XML, destino / CARPETA_PROXIES,
+                    destino / CARPETA_PROXIES_TARJETA, destino):
         try:
             if carpeta.is_dir() and not any(carpeta.iterdir()):
                 carpeta.rmdir()
@@ -742,7 +799,8 @@ def _bytes(resultado) -> int:
     return Path(dst if estado == "creado" else src).stat().st_size
 
 
-def resumen_final(resultados, errores, segundos, destino: Path) -> dict:
+def resumen_final(resultados, errores, segundos, destino: Path,
+                  brutos_en_tarjeta: int | None = None) -> dict:
     brutos = [r for r in resultados if r[2] == "bruto"]
     proxies_res = [r for r in resultados if r[2] == "proxy"]
     xmls = [r for r in resultados if r[2] == "xml"]
@@ -753,11 +811,16 @@ def resumen_final(resultados, errores, segundos, destino: Path) -> dict:
                          if r[3] in ("copiado", "reemplazado", "creado"))
     velocidad = copiados_bytes / segundos / 1e6 if segundos > 0 else 0
 
-    fila_proxies = f"{len(proxies_res)} → carpeta {CARPETA_PROXIES}{os.sep}"
+    carpeta_proxies = (CARPETA_PROXIES_TARJETA
+                       if brutos_en_tarjeta is not None else CARPETA_PROXIES)
+    fila_proxies = f"{len(proxies_res)} → carpeta {carpeta_proxies}{os.sep}"
     if creados:
         fila_proxies += f" ({len(creados)} creados)"
+    fila_brutos = (f"{brutos_en_tarjeta} clips · se quedan en la tarjeta"
+                   if brutos_en_tarjeta is not None
+                   else f"{len(brutos)} clips")
     filas = [
-        ["Brutos", f"{len(brutos)} clips"],
+        ["Brutos", fila_brutos],
         ["Proxies", fila_proxies],
     ]
     if xmls:

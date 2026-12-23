@@ -5,7 +5,7 @@ trasladan tal cual (mismo comportamiento y mismos textos de aviso): constantes d
 configuración, `gb`, `plural`, `fecha_bonita`, `sanear_nombre`, `Clip`,
 `buscar_insensible`, `escanear`, `miniatura`, `copiar_archivo` (reescrita sin
 `Progress`), `nombre_proxy_destino`, `volcar` y el registro de `resumen_final`.
-`VERSION = "2.0.1"`. Constantes de miniaturas: `CARPETA_MINIATURAS = "THMBNL"`,
+`VERSION = "2.0.2"`. Constantes de miniaturas: `CARPETA_MINIATURAS = "THMBNL"`,
 `SUFIJO_MINIATURA = "T01.JPG"` y `TIMEOUT_FFMPEG_S = 20`. Pausa:
 `ESPERA_PAUSA_S = 0.1` (tramo de espera).
 

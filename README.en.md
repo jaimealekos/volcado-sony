@@ -54,6 +54,13 @@ Everything happens in the same window, top to bottom:
    abrirlo* button appears at the end instead; pressing it again only reopens
    the same project.
 
+**Work from the card**: the checkbox of the same name in *Destino* leaves the
+originals and their XML in `PRIVATE\M4ROOT\CLIP`, copies (or creates with
+ffmpeg) the proxies of a single shooting day into `CLIP\Proxys` renaming `S03`
+to `_Proxy` and, if the Premiere option is ticked, creates `YYYY.MM.DD.prproj`
+there with the originals and their proxies linked. Nothing is copied to disk
+and no log is written.
+
 ![Enlarged shooting-day thumbnail](docs/captura-miniatura.jpg)
 
 ## Compatible cameras

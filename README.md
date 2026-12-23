@@ -54,6 +54,12 @@ Todo ocurre en la misma ventana, de arriba abajo:
    y abrirlo*, que lo crea y lo abre; pulsarlo otra vez solo vuelve a abrir el
    mismo proyecto.
 
+**Trabajar desde la tarjeta**: la casilla del mismo nombre en *Destino* deja los
+brutos y sus XML en `PRIVATE\M4ROOT\CLIP`, copia (o crea con ffmpeg) los
+proxies de una sola jornada en `CLIP\Proxys` renombrando `S03` por `_Proxy` y,
+si la opción de Premiere está marcada, crea allí `AAAA.MM.DD.prproj` con los
+brutos y sus proxies enlazados. No se copia nada al disco ni se escribe registro.
+
 ![Miniatura ampliada de una jornada](docs/captura-miniatura.jpg)
 
 ## Cámaras compatibles

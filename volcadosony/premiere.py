@@ -546,13 +546,14 @@ def crear_proyecto(plantilla: Path, clips: list[ClipPremiere],
     return salida
 
 
-def _salida_libre(destino: Path) -> Path:
-    salida = destino / f"{destino.name}.prproj"
+def _salida_libre(destino: Path, nombre: str | None = None) -> Path:
+    base = destino.name if nombre is None else nombre
+    salida = destino / f"{base}.prproj"
     if not salida.exists():
         return salida
     numero = 2
     while True:
-        salida = destino / f"{destino.name} ({numero}).prproj"
+        salida = destino / f"{base} ({numero}).prproj"
         if not salida.exists():
             return salida
         numero += 1
@@ -560,18 +561,26 @@ def _salida_libre(destino: Path) -> Path:
 
 def proyecto_de_volcado(destino: Path, brutos: list[Path],
                         avisar: Callable[[str], None],
-                        plantilla: Path = PLANTILLA) -> Path:
-    """Proyecto de Premiere con los brutos de un volcado ya copiados en `destino`."""
+                        plantilla: Path | None = None, *,
+                        carpeta_xml: str = "_xml",
+                        carpeta_proxies: str = "Proxies",
+                        nombre: str | None = None) -> Path:
+    """Proyecto de Premiere con los brutos de un volcado ya copiados en `destino`.
+
+    `plantilla=None` usa `PLANTILLA` en el momento de la llamada;
+    `carpeta_xml=""` busca los XML junto a los brutos; `nombre` (sin extensión)
+    sustituye a `destino.name` como nombre del `.prproj`."""
     destino = Path(destino)
-    plantilla = Path(plantilla)
+    plantilla = PLANTILLA if plantilla is None else Path(plantilla)
     if not plantilla.is_file():
         raise ErrorPremiere(
             f"No existe la plantilla de Premiere: {plantilla}")
 
     clips = []
     for bruto in sorted((Path(b) for b in brutos), key=lambda p: p.name.lower()):
-        xml = destino / "_xml" / f"{bruto.stem}M01.XML"
-        proxy = destino / "Proxies" / f"{bruto.stem}_Proxy.MP4"
+        carpeta_xml_actual = destino / carpeta_xml if carpeta_xml else bruto.parent
+        xml = carpeta_xml_actual / f"{bruto.stem}M01.XML"
+        proxy = destino / carpeta_proxies / f"{bruto.stem}_Proxy.MP4"
         try:
             clips.append(leer_clip(bruto, xml, proxy if proxy.is_file() else None))
         except ErrorPremiere as e:
@@ -581,5 +590,5 @@ def proyecto_de_volcado(destino: Path, brutos: list[Path],
         raise ErrorPremiere(
             "No hay ningún bruto válido para el proyecto de Premiere")
 
-    salida = _salida_libre(destino)
+    salida = _salida_libre(destino, nombre)
     return crear_proyecto(plantilla, clips, salida)

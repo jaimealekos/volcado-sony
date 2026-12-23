@@ -6,6 +6,10 @@ otro proyecto del autor (hilo de entrega de eventos,
 cajas de línea, casillas `.check`). No se copia nada de
 él que no se use aquí.
 
+Modo «Trabajar desde la tarjeta» y orden actual de las secciones (jornadas antes que
+destino, con el pie y el botón en destino): `docs/modulos/tarjeta.md`, que manda sobre lo
+escrito aquí.
+
 ## gui.py
 
 ```python
@@ -112,7 +116,7 @@ contenido (no de la ventana), en este orden:
 
 1. Banner: caja de doble línea (`border: 3px double var(--magenta)`), título
    «VOLCADO SONY» en negrita blanca centrado, debajo «Volcado de brutos y proxies
-   de tarjeta SD al disco duro» en cyan, y «v2.0.0» en `--dim` abajo a la derecha
+   de tarjeta SD al disco duro» en cyan, y «v2.0.2» en `--dim` abajo a la derecha
    sobre el borde (como el subtítulo de rich).
 2. Sección tarjeta: línea de estado con prefijo de símbolo: spinner de texto
    (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏` cada 80 ms, cyan) «Buscando tarjeta SD de Sony...» /
